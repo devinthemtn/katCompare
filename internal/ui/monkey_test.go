@@ -19,7 +19,7 @@ func TestRandomKeysNeverBreakTheScreen(t *testing.T) {
 	keys := []string{
 		"j", "k", "g", "G", "h", "l", "n", "p", "s", "m", "c", "r", "x", "o", "/", "?", "t", "a",
 		"A", "o", "t", "b", "B", "u", "U", "O", "T", " ", "]", "[",
-		"enter", "esc", "tab", "shift+tab", "up", "down", "pgup", "pgdown", "backspace", "f1", "f2", "ctrl+d", "ctrl+g",
+		"v", "enter", "esc", "tab", "shift+tab", "up", "down", "pgup", "pgdown", "backspace", "f1", "f2", "ctrl+d", "ctrl+g",
 		"text", "typed/path", "uni",
 	}
 	check := func(t *testing.T, m *Model, seed int64, step int, history []string) {
@@ -54,6 +54,7 @@ func TestRandomKeysNeverBreakTheScreen(t *testing.T) {
 		}
 	}
 	run := func(t *testing.T, seed int64, m *Model, dirs []string) {
+		t.Helper()
 		r := rand.New(rand.NewSource(seed))
 		var history []string
 		for step := 0; step < 400; step++ {
@@ -104,11 +105,15 @@ func TestRandomKeysNeverBreakTheScreen(t *testing.T) {
 	for seed := int64(100); seed < 120; seed++ {
 		seed := seed
 		t.Run(fmt.Sprintf("git/%d", seed), func(t *testing.T) {
-			dir := conflictRepo(t)
-			orig, _ := os.Getwd()
-			defer os.Chdir(orig) //nolint:errcheck
-			if err := os.Chdir(dir); err != nil {
-				t.Fatal(err)
+			var dir string
+			if seed%2 == 0 {
+				dir = conflictRepo(t)
+				t.Chdir(dir)
+			} else {
+				dir = mergeRepo(t,
+					map[string]string{"a.txt": "b\n", "gone.txt": "b\n", "pic.bin": "\x00b"},
+					map[string]string{"a.txt": "ours " + strings.Repeat("日本語 ", 60) + "\n", "gone.txt": deleted, "pic.bin": "\x00o"},
+					map[string]string{"a.txt": strings.Repeat("theirs\tx\n", 60), "gone.txt": "t\n", "pic.bin": "\x00t"})
 			}
 			writeTree(t, dir, map[string]string{"added.txt": "new\n"})
 			m := New()

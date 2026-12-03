@@ -8,6 +8,7 @@ import (
 
 	"katcompare/internal/config"
 	"katcompare/internal/git"
+	"katcompare/internal/gitload"
 	"katcompare/internal/ui"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -55,6 +56,15 @@ func main() {
 			os.Exit(1)
 		}
 		model.ShowFileList()
+	} else if len(args) >= 1 && args[0] == "--mergetool" {
+		tool, err := gitload.NewMergetool(args[1:])
+		if err == nil {
+			err = model.OpenMergetool(tool)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	} else {
 		if len(args) >= 1 {
 			model.SetLeftPath(args[0])
@@ -77,6 +87,7 @@ func main() {
 	if _, err := p.Run(); err != nil {
 		log.Fatal(err)
 	}
+	os.Exit(model.ExitCode())
 }
 
 // resolveVersion prefers the ldflags-stamped version, falling back to the
@@ -97,6 +108,7 @@ func showUsage() {
 Usage:
   %s [left_path] [right_path]
   %s --git [left_ref] [right_ref]
+  %s --mergetool BASE LOCAL REMOTE MERGED
   %s --version
 
 Arguments:
@@ -111,6 +123,14 @@ Git Mode:
   --git                     Compare HEAD against working tree
   --git <ref>               Compare <ref> against working tree
   --git <ref1> <ref2>       Compare two git refs
+
+Merge Tool:
+  --mergetool               Resolve one file for git mergetool. Exits 0 if it was
+                            saved with no conflicts left. To set it up:
+    git config --global merge.tool katcmp
+    git config --global mergetool.katcmp.cmd \
+      'katcmp --mergetool "$BASE" "$LOCAL" "$REMOTE" "$MERGED"'
+    git config --global mergetool.katcmp.trustExitCode true
 
 Examples:
   %s                           # Start with empty inputs
@@ -147,5 +167,5 @@ Colors:
   Red background:   Deleted lines (-)
   Gray text:        Unchanged lines
 
-`, ui.Version, os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0])
+`, ui.Version, os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0])
 }

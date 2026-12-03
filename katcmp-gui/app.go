@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"katcompare/internal/config"
 	"katcompare/internal/conflict"
@@ -15,6 +17,7 @@ import (
 	"katcompare/internal/external"
 	"katcompare/internal/file"
 	"katcompare/internal/git"
+	"katcompare/internal/gitload"
 	"katcompare/internal/merge"
 	"katcompare/internal/proc"
 
@@ -39,7 +42,12 @@ type App struct {
 	gitRoot   string
 	leftRef   string
 	rightRef  string
-	conflicts map[string]bool
+	conflicts map[string]gitload.Conflict
+	operation git.Operation // what the conflicts are from
+
+	// Running as git's merge tool, for one file.
+	mergetool *gitload.Mergetool
+	merged    atomic.Bool // saved with no conflicts left
 
 	// Saves made this session.
 	merges *merge.Tracker
@@ -60,6 +68,7 @@ type App struct {
 
 	// Paths passed on the command line, pre-filled into the UI on startup.
 	initialPaths []string
+	initialGit   []string // left and right refs, when started with --git
 }
 
 func NewApp(initialPaths []string) *App {
@@ -112,6 +121,18 @@ type ComparisonResult struct {
 	GitMode         bool        `json:"gitMode"`
 	Dirs            bool        `json:"dirs"` // two directories (not git), so both can open in a diff tool
 	Files           []FileEntry `json:"files"`
+
+	Conflicts int          `json:"conflicts"` // conflicted files left
+	Operation OperationDTO `json:"operation"`
+	Mergetool bool         `json:"mergetool"` // running as git's merge tool
+}
+
+// OperationDTO is the git operation that left conflicts, if there is one.
+type OperationDTO struct {
+	Name     string `json:"name"`
+	Continue string `json:"continue"` // the command that finishes it
+	Ours     string `json:"ours"`     // what each side is during it
+	Theirs   string `json:"theirs"`
 }
 
 type DiffLineDTO struct {
@@ -220,9 +241,18 @@ func (a *App) GetInitialPaths() []string {
 	return a.initialPaths
 }
 
+// GetInitialGit returns the left and right refs when the app was started with
+// --git, or nothing.
+func (a *App) GetInitialGit() []string {
+	return a.initialGit
+}
+
 // LoadComparison loads left/right paths (files or directories) and returns
 // the merged file list (common files + files unique to either side).
 func (a *App) LoadComparison(leftPath, rightPath string) (*ComparisonResult, error) {
+	if a.mergetool != nil {
+		return nil, errMergetool
+	}
 	if leftPath == "" || rightPath == "" {
 		return nil, fmt.Errorf("both a left and right path are required")
 	}
@@ -275,6 +305,9 @@ func (a *App) ListGitRefs() ([]GitRefOption, error) {
 // working tree when rightRef is empty.
 func (a *App) LoadGitComparison(leftRef, rightRef string) (*ComparisonResult, error) {
 	a.applyConfig()
+	if a.mergetool != nil {
+		return a.showGitFiles(a.mergetool.Dir(), "ours", "", a.mergetool.Files()), nil
+	}
 	if leftRef == "" {
 		leftRef = "HEAD"
 	}
@@ -294,106 +327,44 @@ func (a *App) LoadGitComparison(leftRef, rightRef string) (*ComparisonResult, er
 		rightLabel = "working tree"
 		statuses = git.WithPaths(statuses, a.merges.SavedUnder(root))
 	}
+	if len(statuses) == 0 && len(a.conflicts) > 0 && leftRef == a.leftRef && rightRef == a.rightRef {
+		// Resolving the last conflict left nothing different: an empty list, not
+		// an error that leaves the old one showing.
+		return a.showGitFiles(root, leftRef, rightRef, gitload.Files{}), nil
+	}
 	if len(statuses) == 0 {
 		return nil, fmt.Errorf("no changes found between %s and %s", leftRef, rightLabel)
 	}
 
-	leftLabel := fmt.Sprintf("git:%s", leftRef)
-
-	allFiles := make(map[string]*file.FileComparison)
-	conflicts := make(map[string]bool)
-
-	for _, fs := range statuses {
-		if fs.Conflicted {
-			conflicts[fs.Path] = true
-		}
-		comparison := &file.FileComparison{RelativePath: fs.Path}
-
-		switch fs.Status {
-		case 'A': // Added — only exists on the right (working tree or rightRef)
-			var content string
-			if rightRef == "" {
-				content, err = git.ReadWorkingTreeFile(root, fs.Path)
-			} else {
-				content, err = git.FileAtRef(root, rightRef, fs.Path)
-			}
-			if err != nil {
-				continue
-			}
-			comparison.RightFile = &file.FileInfo{
-				Path:    filepath.Join(root, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: content,
-				Size:    int64(len(content)),
-			}
-			comparison.Source = file.SourceRight
-
-		case 'D': // Deleted — only exists at leftRef
-			content, err := git.FileAtRef(root, leftRef, fs.Path)
-			if err != nil {
-				continue
-			}
-			comparison.LeftFile = &file.FileInfo{
-				Path:    fmt.Sprintf("git:%s:%s", leftRef, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: content,
-				Size:    int64(len(content)),
-			}
-			comparison.Source = file.SourceLeft
-
-		default: // Modified — exists on both sides
-			leftContent, err := git.FileAtRef(root, leftRef, fs.Path)
-			if err != nil {
-				continue
-			}
-			var rightContent string
-			if rightRef == "" {
-				rightContent, err = git.ReadWorkingTreeFile(root, fs.Path)
-			} else {
-				rightContent, err = git.FileAtRef(root, rightRef, fs.Path)
-			}
-			if err != nil {
-				continue
-			}
-			comparison.LeftFile = &file.FileInfo{
-				Path:    fmt.Sprintf("git:%s:%s", leftRef, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: leftContent,
-				Size:    int64(len(leftContent)),
-			}
-			comparison.RightFile = &file.FileInfo{
-				Path:    filepath.Join(root, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: rightContent,
-				Size:    int64(len(rightContent)),
-			}
-			comparison.Source = file.SourceBoth
-		}
-
-		// Binary files are left out, as in a folder comparison: diffing one as
-		// text can send the page more than it can render.
-		if comparison.HasBinarySide() {
-			continue
-		}
-		allFiles[fs.Path] = comparison
-	}
-
-	if len(allFiles) == 0 {
+	files := gitload.Load(root, leftRef, rightRef, statuses)
+	if len(files.All) == 0 {
 		return nil, fmt.Errorf("no comparable text files changed between %s and %s", leftRef, rightLabel)
 	}
+	return a.showGitFiles(root, leftRef, rightRef, files), nil
+}
 
+// showGitFiles replaces the comparison with files from git.
+func (a *App) showGitFiles(root, leftRef, rightRef string, files gitload.Files) *ComparisonResult {
+	leftLabel, rightLabel := fmt.Sprintf("git:%s", leftRef), rightRef
+	if rightLabel == "" {
+		rightLabel = "working tree"
+	}
 	a.gitMode = true
 	a.gitRoot = root
 	a.leftRef = leftRef
 	a.rightRef = rightRef
-	a.conflicts = conflicts
+	a.conflicts = files.Conflicts
+	a.operation = git.Operation{}
+	if rightRef == "" {
+		a.operation = git.CurrentOperation(root)
+	}
 	a.leftPath = leftLabel
 	a.rightPath = rightLabel
 	a.leftFile = &file.FileInfo{Path: leftLabel, Name: leftRef, IsDir: true}
 	a.rightFile = &file.FileInfo{Path: rightLabel, Name: rightLabel, IsDir: true}
-	a.allFiles = allFiles
+	a.allFiles = files.All
 
-	return a.buildComparisonResult(), nil
+	return a.buildComparisonResult()
 }
 
 // applyConfig reads the config file's settings for the next comparison.
@@ -428,7 +399,7 @@ func (a *App) buildComparisonResult() *ComparisonResult {
 			RelPath:     relPath,
 			DisplayName: a.displayNameForFile(relPath),
 			Source:      sourceString(comp.Source),
-			Conflicted:  a.conflicts[relPath],
+			Conflicted:  a.conflicted(relPath),
 			MergeStatus: a.mergeStatusFor(comp),
 		}
 		if comp.Source == file.SourceBoth {
@@ -440,7 +411,13 @@ func (a *App) buildComparisonResult() *ComparisonResult {
 		}
 		entries = append(entries, entry)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].RelPath < entries[j].RelPath })
+	// Conflicts come first: they're what has to be dealt with.
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Conflicted != entries[j].Conflicted {
+			return entries[i].Conflicted
+		}
+		return entries[i].RelPath < entries[j].RelPath
+	})
 
 	return &ComparisonResult{
 		LeftLabel:  a.leftPath,
@@ -450,7 +427,16 @@ func (a *App) buildComparisonResult() *ComparisonResult {
 		Files:      entries,
 
 		HiddenIdentical: hidden,
+
+		Conflicts: len(a.conflicts),
+		Operation: OperationDTO(a.operation),
+		Mergetool: a.mergetool != nil,
 	}
+}
+
+func (a *App) conflicted(relPath string) bool {
+	_, ok := a.conflicts[relPath]
+	return ok
 }
 
 // displayNameForFile mirrors the TUI's logic: when comparing two single
@@ -510,11 +496,11 @@ func (a *App) GetDiff(relPath string) (*DiffResult, error) {
 		Equal:       equal,
 		Inserted:    inserted,
 		Deleted:     deleted,
-		CanMerge:    comp.Source == file.SourceBoth,
+		CanMerge:    comp.Source == file.SourceBoth && !a.conflicts[relPath].Whole,
 
 		LeftEditable:  a.editablePath(comp, "left") != "",
 		RightEditable: a.editablePath(comp, "right") != "",
-		Conflicted:    a.conflicts[relPath],
+		Conflicted:    a.conflicted(relPath),
 		MergeStatus:   a.mergeStatusFor(comp),
 		Ignoring:      a.diffOpts.Describe(),
 		Token:         opened.token,
@@ -663,6 +649,9 @@ func (a *App) SaveMerge(req MergeSaveRequest) (string, error) {
 	if !ok || comp.Source != file.SourceBoth {
 		return "", fmt.Errorf("cannot merge: file must exist on both sides")
 	}
+	if a.conflicts[req.RelPath].Whole {
+		return "", fmt.Errorf("%s has no lines to merge: choose a side for the whole file", req.RelPath)
+	}
 	if req.Target != "left" && req.Target != "right" {
 		return "", fmt.Errorf("invalid merge target: %s", req.Target)
 	}
@@ -774,90 +763,237 @@ func (a *App) isMergeBackup(comp *file.FileComparison, backups map[string]bool) 
 
 // ---- Conflicts ----
 
-// ConflictBlockDTO is one conflict in a working-tree file.
-type ConflictBlockDTO struct {
-	StartLine   int      `json:"startLine"`
-	OursLabel   string   `json:"oursLabel"`
-	TheirsLabel string   `json:"theirsLabel"`
-	BaseLabel   string   `json:"baseLabel"`
-	Ours        []string `json:"ours"`
-	Base        []string `json:"base"`
-	Theirs      []string `json:"theirs"`
-	Before      []string `json:"before"` // a few unchanged lines above, for context
-	After       []string `json:"after"`
+var errMergetool = errors.New("not available while running as git's merge tool")
+
+// IsMergetool reports whether git mergetool started the app, so that the page
+// opens on the file to merge.
+func (a *App) IsMergetool() bool { return a.mergetool != nil }
+
+// exitCode is what the program should exit with: as a merge tool, 0 only if the
+// file was saved with no conflicts left.
+func (a *App) exitCode() int {
+	if a.mergetool != nil && !a.merged.Load() {
+		return 1
+	}
+	return 0
 }
 
-// conflictFile returns the on-disk path of a conflicted file in git mode.
+// ConflictRowDTO is one aligned line of a conflict's two sides. The spans mark
+// the words that differ, and are empty where that wouldn't help.
+type ConflictRowDTO struct {
+	Ours        string        `json:"ours"`
+	Theirs      string        `json:"theirs"`
+	HasOurs     bool          `json:"hasOurs"`
+	HasTheirs   bool          `json:"hasTheirs"`
+	Same        bool          `json:"same"`
+	OursSpans   []differ.Span `json:"oursSpans"`
+	TheirsSpans []differ.Span `json:"theirsSpans"`
+}
+
+// ConflictBlockDTO is one conflict in a working-tree file.
+type ConflictBlockDTO struct {
+	StartLine   int              `json:"startLine"`
+	OursLabel   string           `json:"oursLabel"`
+	TheirsLabel string           `json:"theirsLabel"`
+	Ours        []string         `json:"ours"`
+	Theirs      []string         `json:"theirs"`
+	HasBase     bool             `json:"hasBase"`
+	Base        []string         `json:"base"`
+	Rows        []ConflictRowDTO `json:"rows"`
+	Before      []string         `json:"before"` // a few unchanged lines above, for context
+	After       []string         `json:"after"`
+}
+
+// ConflictsDTO is a conflicted file. With Whole there are no blocks: the choice
+// is a side for the whole file.
+type ConflictsDTO struct {
+	Hash      string             `json:"hash"` // pass back to SaveConflicts
+	Kind      string             `json:"kind"`
+	Whole     bool               `json:"whole"`
+	Binary    bool               `json:"binary"`
+	HasOurs   bool               `json:"hasOurs"` // whether that side has the file
+	HasTheirs bool               `json:"hasTheirs"`
+	Blocks    []ConflictBlockDTO `json:"blocks"`
+}
+
+// ConflictSaveRequest is the choices made on a conflicted file.
+type ConflictSaveRequest struct {
+	RelPath string `json:"relPath"`
+	Hash    string `json:"hash"` // from the ConflictsDTO the choices were made on
+	// Per block: "ours", "theirs", "both", "both-theirs-first", "custom", or "" to
+	// leave it. Custom holds the text for "custom".
+	Choices      []string `json:"choices"`
+	Custom       []string `json:"custom"`
+	MarkResolved bool     `json:"markResolved"`
+	AllowMarkers bool     `json:"allowMarkers"` // the user said leftover markers are fine
+}
+
+// ConflictSaveResult says how a save went. Nothing was saved if Changed or
+// MarkerLine is set.
+type ConflictSaveResult struct {
+	Message    string `json:"message"`
+	Changed    bool   `json:"changed"`    // the file changed on disk: reload it
+	MarkerLine int    `json:"markerLine"` // a line that still looks like a marker: ask first
+	Finish     string `json:"finish"`     // set when that was the last conflict: what to do now
+	Command    string `json:"command"`    // the command in Finish, if any
+	Quit       bool   `json:"quit"`       // the merge tool is done
+}
+
+// conflictFile checks that relPath is conflicted, and returns its path on disk.
 func (a *App) conflictFile(relPath string) (string, error) {
-	if !a.gitMode || !a.conflicts[relPath] {
+	if !a.gitMode || !a.conflicted(relPath) {
 		return "", fmt.Errorf("%s has no merge conflicts", relPath)
 	}
 	return filepath.Join(a.gitRoot, relPath), nil
 }
 
-// GetConflicts parses the conflict markers in a conflicted working-tree file.
-func (a *App) GetConflicts(relPath string) ([]ConflictBlockDTO, error) {
-	path, err := a.conflictFile(relPath)
-	if err != nil {
-		return nil, err
+func (a *App) openConflicts(relPath string) (*gitload.Opened, error) {
+	if a.mergetool != nil {
+		return a.mergetool.Open()
 	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	f := conflict.Parse(string(content))
-	blocks := make([]ConflictBlockDTO, len(f.Blocks))
-	for i, b := range f.Blocks {
-		before, after := f.Context(i, 3)
-		blocks[i] = ConflictBlockDTO{
-			StartLine: b.StartLine, OursLabel: b.OursLabel, TheirsLabel: b.TheirsLabel, BaseLabel: b.BaseLabel,
-			Ours: b.Ours, Base: b.Base, Theirs: b.Theirs, Before: before, After: after,
-		}
-	}
-	return blocks, nil
+	return gitload.OpenUnmerged(a.gitRoot, relPath)
 }
 
-// SaveConflicts writes the file with each block resolved by choices[i]
-// ("ours", "theirs", "both", "both-theirs-first", or "" to leave it). With
-// markResolved, and no conflicts left, it also stages the file (git add).
-// The file list should be reloaded afterwards.
-func (a *App) SaveConflicts(relPath string, choices []string, markResolved bool) (string, error) {
-	path, err := a.conflictFile(relPath)
+// displayLines drops the line endings that a CRLF file's lines still carry.
+func displayLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = strings.TrimSuffix(line, "\r")
+	}
+	return out
+}
+
+// GetConflicts parses the conflict markers in a conflicted working-tree file.
+func (a *App) GetConflicts(relPath string) (*ConflictsDTO, error) {
+	if _, err := a.conflictFile(relPath); err != nil {
+		return nil, err
+	}
+	info := a.conflicts[relPath]
+	dto := &ConflictsDTO{
+		Kind: string(info.Kind), Whole: info.Whole, Binary: info.Binary,
+		HasOurs: info.Kind.HasOurs(), HasTheirs: info.Kind.HasTheirs(),
+		Blocks: []ConflictBlockDTO{},
+	}
+	if info.Whole {
+		return dto, nil
+	}
+	opened, err := a.openConflicts(relPath)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	f := conflict.Parse(string(content))
-	if len(choices) != len(f.Blocks) {
-		return "", fmt.Errorf("%s changed on disk (now %d conflicts, expected %d) — reload and try again",
-			relPath, len(f.Blocks), len(choices))
-	}
-	parsed := make([]conflict.Choice, len(choices))
-	for i, c := range choices {
-		parsed[i] = conflict.ParseChoice(c)
-	}
-	remaining := conflict.Remaining(len(f.Blocks), parsed)
-	if markResolved && remaining > 0 {
-		return "", fmt.Errorf("%d conflict(s) still unresolved", remaining)
-	}
-	report, err := merge.SaveVerified(path, f.Render(parsed))
-	if err != nil {
-		return "", fmt.Errorf("failed to save %s: %w", relPath, err)
-	}
-	a.merges.Record(path, &merge.Record{Report: report, Kind: merge.KindConflicts})
-	if markResolved {
-		if err := git.MarkResolved(a.gitRoot, relPath); err != nil {
-			return "", err
+	dto.Hash = merge.HashContent([]byte(opened.Text))
+	for i, b := range opened.File.Blocks {
+		before, after := opened.File.Context(i, 3)
+		block := ConflictBlockDTO{
+			StartLine: b.StartLine, OursLabel: b.OursLabel, TheirsLabel: b.TheirsLabel,
+			Ours: displayLines(b.Ours), Theirs: displayLines(b.Theirs),
+			HasBase: b.Base != nil, Base: displayLines(b.Base),
+			Before: displayLines(before), After: displayLines(after),
 		}
-		return fmt.Sprintf("Resolved %s and staged it (git add).", relPath) + issueSuffix(report), nil
+		for _, r := range b.Rows() {
+			block.Rows = append(block.Rows, ConflictRowDTO(r))
+		}
+		dto.Blocks = append(dto.Blocks, block)
 	}
-	if remaining > 0 {
-		return fmt.Sprintf("Saved %s — %d conflict(s) left.", relPath, remaining) + issueSuffix(report), nil
+	return dto, nil
+}
+
+// SaveConflicts writes the file with each block resolved as chosen. With
+// MarkResolved, and no conflicts left, it also stages the file (git add). The
+// file list should be reloaded afterwards.
+func (a *App) SaveConflicts(req ConflictSaveRequest) (*ConflictSaveResult, error) {
+	path, err := a.conflictFile(req.RelPath)
+	if err != nil {
+		return nil, err
 	}
-	return fmt.Sprintf("Saved %s — no conflicts left; mark it resolved to stage it.", relPath) + issueSuffix(report), nil
+	if a.conflicts[req.RelPath].Whole {
+		return nil, fmt.Errorf("choose a side for the whole of %s", req.RelPath)
+	}
+	opened, err := a.openConflicts(req.RelPath)
+	if err != nil {
+		return nil, err
+	}
+	f := opened.File
+	changed := &ConflictSaveResult{Changed: true, Message: req.RelPath + " changed on disk, so nothing was saved. It's been reloaded: check the choices and save again."}
+	if merge.HashContent([]byte(opened.Text)) != req.Hash || len(req.Choices) != len(f.Blocks) {
+		return changed, nil
+	}
+	choices := make([]conflict.Choice, len(req.Choices))
+	for i, c := range req.Choices {
+		choices[i] = conflict.ParseChoice(c)
+		if choices[i] == conflict.Custom {
+			if i >= len(req.Custom) {
+				return nil, fmt.Errorf("no text for conflict %d", i+1)
+			}
+			f.Blocks[i].SetCustom(req.Custom[i])
+		}
+	}
+	remaining := conflict.Remaining(len(f.Blocks), choices)
+	if req.MarkResolved && remaining > 0 {
+		return nil, fmt.Errorf("%d conflict(s) still unresolved", remaining)
+	}
+	content := f.Render(choices)
+	if left := conflict.MarkerLines(content); req.MarkResolved && !req.AllowMarkers && len(left) > 0 {
+		return &ConflictSaveResult{MarkerLine: left[0]}, nil
+	}
+	report, err := a.merges.SaveConflicts(path, opened.Text, content)
+	if errors.Is(err, merge.ErrChangedOnDisk) {
+		return changed, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to save %s: %w", req.RelPath, err)
+	}
+	res := &ConflictSaveResult{}
+	switch {
+	case req.MarkResolved && a.mergetool != nil: // git stages the file itself
+		a.merged.Store(true)
+		res.Quit = true
+		res.Message = "Resolved " + req.RelPath + "."
+	case req.MarkResolved:
+		if err := git.MarkResolved(a.gitRoot, req.RelPath); err != nil {
+			return nil, err
+		}
+		res.Message = fmt.Sprintf("Resolved %s and staged it (git add).", req.RelPath)
+		a.setFinish(res)
+	case remaining > 0:
+		res.Message = fmt.Sprintf("Saved %s — %d conflict(s) left.", req.RelPath, remaining)
+	default:
+		res.Message = fmt.Sprintf("Saved %s — no conflicts left; mark it resolved to finish.", req.RelPath)
+	}
+	res.Message += issueSuffix(report)
+	return res, nil
+}
+
+// ResolveWholeFile settles a whole-file conflict with one side ("ours" or
+// "theirs"), deleting the file if that side did, and stages the result.
+func (a *App) ResolveWholeFile(relPath, side string) (*ConflictSaveResult, error) {
+	if _, err := a.conflictFile(relPath); err != nil {
+		return nil, err
+	}
+	info := a.conflicts[relPath]
+	if !info.Whole {
+		return nil, fmt.Errorf("%s has conflicts to resolve one by one", relPath)
+	}
+	if err := git.TakeSide(a.gitRoot, relPath, info.Kind, side); err != nil {
+		return nil, err
+	}
+	res := &ConflictSaveResult{Message: fmt.Sprintf("Kept %s for %s and staged it.", side, relPath)}
+	if (side == "ours" && !info.Kind.HasOurs()) || (side == "theirs" && !info.Kind.HasTheirs()) {
+		res.Message = fmt.Sprintf("Deleted %s and staged that.", relPath)
+	}
+	a.setFinish(res)
+	return res, nil
+}
+
+// setFinish says how to finish the merge, if no conflicts are left.
+func (a *App) setFinish(res *ConflictSaveResult) {
+	if left, err := git.Unmerged(a.gitRoot); err != nil || len(left) > 0 {
+		return
+	}
+	res.Finish = "All conflicts resolved."
+	if res.Command = git.CurrentOperation(a.gitRoot).Continue; res.Command != "" {
+		res.Finish += " To finish, run:"
+	}
 }
 
 // ---- Copy ----
@@ -1085,6 +1221,9 @@ func (a *App) OpenInEditor(relPath, side string, line int) error {
 // OpenInDiffTool shows relPath in the external diff tool. In files mode the
 // files are passed directly, so they don't need to be in a git repository.
 func (a *App) OpenInDiffTool(relPath string) error {
+	if a.mergetool != nil {
+		return errMergetool
+	}
 	comp, ok := a.allFiles[relPath]
 	if !ok {
 		return fmt.Errorf("file not found: %s", relPath)
@@ -1126,7 +1265,10 @@ func (a *App) OpenDirsInDiffTool() error {
 // the tool has launched; when it exits a "conflict-resolved" event is sent
 // so the frontend can reload.
 func (a *App) ResolveConflict(relPath string) error {
-	if !a.gitMode || !a.conflicts[relPath] {
+	if a.mergetool != nil {
+		return errMergetool
+	}
+	if !a.gitMode || !a.conflicted(relPath) {
 		return fmt.Errorf("%s has no merge conflicts", relPath)
 	}
 	cmd, err := external.MergeToolCommand(a.gitRoot, relPath, true)

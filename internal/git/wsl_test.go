@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+func TestIsWSLPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"//wsl.localhost/Ubuntu/home/k": true, `\\wsl$\Ubuntu\home`: true, "C:/repo": false, "/home/k": false,
+	} {
+		if got := isWSLPath(path); got != want {
+			t.Errorf("isWSLPath(%q) = %v", path, got)
+		}
+	}
+}
+
 func TestSafeDirEnv(t *testing.T) {
 	dirs := []string{"//a/*", "//b/*"}
 	tests := []struct {

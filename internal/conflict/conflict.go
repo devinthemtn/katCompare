@@ -15,10 +15,11 @@ const (
 	Theirs                // keep the "theirs" side (between ======= and >>>>>>>)
 	OursThenTheirs        // keep both, ours first
 	TheirsThenOurs        // keep both, theirs first
+	Custom                // the block's Custom lines
 )
 
 // ParseChoice converts the names used by the front ends ("ours", "theirs",
-// "both", "both-theirs-first") to a Choice; anything else is Unresolved.
+// "both", "both-theirs-first", "custom") to a Choice; anything else is Unresolved.
 func ParseChoice(s string) Choice {
 	switch s {
 	case "ours":
@@ -29,6 +30,8 @@ func ParseChoice(s string) Choice {
 		return OursThenTheirs
 	case "both-theirs-first":
 		return TheirsThenOurs
+	case "custom":
+		return Custom
 	}
 	return Unresolved
 }
@@ -44,11 +47,14 @@ func (c Choice) String() string {
 		return "both"
 	case TheirsThenOurs:
 		return "both-theirs-first"
+	case Custom:
+		return "custom"
 	}
 	return ""
 }
 
 // Block is one conflict: the lines between the markers and the marker labels.
+// Lines from a CRLF file keep their \r.
 type Block struct {
 	StartLine   int // 1-based line of the <<<<<<< marker
 	OursLabel   string
@@ -57,6 +63,7 @@ type Block struct {
 	Ours        []string
 	Base        []string // nil unless the file uses diff3 style
 	Theirs      []string
+	Custom      []string // a result written by hand, see SetCustom
 	raw         []string // the block exactly as in the file, markers included
 }
 
@@ -72,8 +79,44 @@ func (b *Block) Lines(c Choice) []string {
 		return append(append([]string{}, b.Ours...), b.Theirs...)
 	case TheirsThenOurs:
 		return append(append([]string{}, b.Theirs...), b.Ours...)
+	case Custom:
+		return b.Custom
 	}
 	return b.raw
+}
+
+// SetCustom sets the block's Custom lines from text, with the line endings the
+// block uses. Empty text means no lines at all.
+func (b *Block) SetCustom(text string) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	b.Custom = []string{}
+	if text == "" {
+		return
+	}
+	crlf, lf := 0, 0
+	for _, line := range append(append([]string{}, b.Ours...), b.Theirs...) {
+		if strings.HasSuffix(line, "\r") {
+			crlf++
+		} else {
+			lf++
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if crlf > lf {
+			line += "\r"
+		}
+		b.Custom = append(b.Custom, line)
+	}
+}
+
+// Text joins lines as an editor shows them: plain newlines, one after each line.
+func Text(lines []string) string {
+	var sb strings.Builder
+	for _, line := range lines {
+		sb.WriteString(strings.TrimSuffix(line, "\r"))
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
 
 // segment is either plain text lines or a conflict block.
@@ -86,7 +129,6 @@ type segment struct {
 type File struct {
 	Blocks          []*Block
 	segments        []segment
-	eol             string // "\r\n" or "\n"
 	trailingNewline bool
 }
 
@@ -100,6 +142,7 @@ const (
 // isMarker reports whether line is the given 7-character marker, alone or
 // followed by a space and a label, and returns the label.
 func isMarker(line, marker string) (string, bool) {
+	line = strings.TrimSuffix(line, "\r")
 	if !strings.HasPrefix(line, marker) {
 		return "", false
 	}
@@ -116,18 +159,11 @@ func isMarker(line, marker string) (string, bool) {
 // Parse splits content into plain text and conflict blocks. Markers that
 // don't form a complete block are kept as plain text.
 func Parse(content string) *File {
-	f := &File{eol: "\n"}
-	if strings.Contains(content, "\r\n") {
-		f.eol = "\r\n"
-	}
-	f.trailingNewline = strings.HasSuffix(content, "\n")
-	body := strings.TrimSuffix(content, "\n")
-	if f.eol == "\r\n" {
-		body = strings.TrimSuffix(content, "\r\n")
-	}
+	// Lines keep their \r, so a file with mixed line endings stays as it is.
+	f := &File{trailingNewline: strings.HasSuffix(content, "\n")}
 	var lines []string
 	if content != "" {
-		lines = strings.Split(body, f.eol)
+		lines = strings.Split(strings.TrimSuffix(content, "\n"), "\n")
 	}
 
 	var plain []string
@@ -175,7 +211,7 @@ func parseBlock(lines []string, start int, oursLabel string) (*Block, int) {
 			b.Base = []string{}
 			continue
 		}
-		if line == markerSep && section < 2 {
+		if strings.TrimSuffix(line, "\r") == markerSep && section < 2 {
 			section = 2
 			continue
 		}
@@ -213,9 +249,9 @@ func (f *File) Render(choices []Choice) string {
 		out = append(out, seg.block.Lines(c)...)
 		bi++
 	}
-	s := strings.Join(out, f.eol)
+	s := strings.Join(out, "\n")
 	if f.trailingNewline && len(out) > 0 {
-		s += f.eol
+		s += "\n"
 	}
 	return s
 }
@@ -250,7 +286,6 @@ func (f *File) Context(i, n int) (before, after []string) {
 func MarkerLines(content string) []int {
 	var found []int
 	for i, line := range strings.Split(content, "\n") {
-		line = strings.TrimSuffix(line, "\r")
 		_, ours := isMarker(line, markerOurs)
 		_, theirs := isMarker(line, markerTheirs)
 		if ours || theirs {
@@ -269,4 +304,31 @@ func Remaining(blocks int, choices []Choice) int {
 		}
 	}
 	return n
+}
+
+// CarryOver moves the choices made on old to f, the same file read again. A
+// block keeps its choice if its text is unchanged; the rest are unresolved.
+func CarryOver(old *File, choices []Choice, f *File) []Choice {
+	kept := make([]Choice, len(f.Blocks))
+	if old == nil {
+		return kept
+	}
+	key := func(b *Block) string { return strings.Join(b.raw, "\n") }
+	byText := make(map[string][]int)
+	for i, b := range old.Blocks {
+		byText[key(b)] = append(byText[key(b)], i)
+	}
+	for i, b := range f.Blocks {
+		k := key(b)
+		if len(byText[k]) == 0 {
+			continue
+		}
+		from := byText[k][0]
+		byText[k] = byText[k][1:]
+		if from < len(choices) {
+			kept[i] = choices[from]
+			b.Custom = old.Blocks[from].Custom
+		}
+	}
+	return kept
 }

@@ -11,6 +11,7 @@ import (
 
 	"katcompare/internal/config"
 	"katcompare/internal/git"
+	"katcompare/internal/gitload"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -40,18 +41,38 @@ func main() {
 	// Without the file the app runs on the defaults, so a failure here isn't fatal.
 	config.Install() //nolint:errcheck
 
+	service := NewApp(nil)
+	if len(os.Args) > 1 && os.Args[1] == "--mergetool" {
+		tool, err := gitload.NewMergetool(os.Args[2:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		service.mergetool = tool
+	} else if len(os.Args) > 1 && os.Args[1] == "--git" {
+		service.initialGit = initialGit(os.Args[2:])
+	} else {
+		service.initialPaths = initialPaths(os.Args[1:])
+	}
+
 	app := application.New(application.Options{
 		Name:        "katcmp-gui",
 		Description: "Compare files and directories side by side",
 		Icon:        icon,
 		Services: []application.Service{
-			application.NewService(NewApp(initialPaths(os.Args[1:]))),
+			application.NewService(service),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+		// Some platforms exit from inside Run.
+		PostShutdown: func() {
+			if code := service.exitCode(); code != 0 {
+				os.Exit(code)
+			}
 		},
 		Linux: application.LinuxOptions{
 			ProgramName: "katcmp-gui",
@@ -71,6 +92,7 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+	os.Exit(service.exitCode())
 }
 
 // resolveVersion prefers the ldflags-stamped version, falling back to the
@@ -83,6 +105,14 @@ func resolveVersion() string {
 		return info.Main.Version
 	}
 	return version
+}
+
+// initialGit returns the left and right refs after --git. As in the TUI, they
+// default to HEAD and the working tree ("").
+func initialGit(args []string) []string {
+	refs := []string{"HEAD", ""}
+	copy(refs, args)
+	return refs
 }
 
 // initialPaths turns up to two command-line arguments into absolute paths for

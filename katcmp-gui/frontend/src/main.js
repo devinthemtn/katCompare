@@ -6,6 +6,7 @@ import {
     GetDiff,
     GetSideBySide,
     GetInitialPaths,
+    GetInitialGit,
     SaveMerge,
     CheckTargetOnDisk,
     CopyFiles,
@@ -21,8 +22,10 @@ import {
     ResolveConflict,
     GetConflicts,
     SaveConflicts,
+    ResolveWholeFile,
+    IsMergetool,
 } from '../bindings/katcompare/katcmp-gui/app.js';
-import { Application, Dialogs, Events } from '@wailsio/runtime';
+import { Application, Clipboard, Dialogs, Events } from '@wailsio/runtime';
 
 // ---------------------------------------------------------------------------
 // State
@@ -61,7 +64,13 @@ const state = {
     defaultView: 'unified', // the view to fall back to: default_view in the config file
     defaultMergeTarget: 'left', // default_merge_target in the config file
     conflicts: [], // ConflictBlockDTOs of the selected file (when conflicted)
-    conflictChoices: [], // per block: '' | 'ours' | 'theirs' | 'both' | 'both-theirs-first'
+    conflictChoices: [], // per block: '' | 'ours' | 'theirs' | 'both' | 'both-theirs-first' | 'custom'
+    conflictInfo: null, // the rest of the selected file's ConflictsDTO
+    // Choices not saved yet, by file: { blocks, choices, custom, whole, editing }.
+    // The selected file's choices array is the one in its draft.
+    conflictDrafts: new Map(),
+    showBase: false, // show the common ancestor of every conflict
+    finish: null, // { text, command } once the last conflict is resolved
     mergeSelection: { insertions: new Set(), deletions: new Set() },
     mergeTouched: false, // the user changed a merge pick since the file was loaded
     targetDisk: 'unchanged', // the merge target on disk vs as loaded: 'unchanged' | 'changed' | 'missing'
@@ -610,8 +619,15 @@ function applyComparisonResult(result) {
     state.comparison = result;
     state.filterQuery = '';
     filterInput.value = '';
+    if (result.conflicts > 0 || !result.gitMode) state.finish = null;
+    if (result.gitMode) {
+        const conflicted = new Set(result.files.filter((f) => f.conflicted).map((f) => f.relPath));
+        for (const relPath of state.conflictDrafts.keys()) {
+            if (!conflicted.has(relPath)) state.conflictDrafts.delete(relPath);
+        }
+    }
 
-    const sorted = [...result.files].sort((a, b) => a.relPath.localeCompare(b.relPath));
+    const sorted = [...result.files].sort(byConflictThenPath);
     const stillExists = sorted.some((f) => f.relPath === state.selectedRelPath);
     state.selectedRelPath = stillExists ? state.selectedRelPath : sorted.length > 0 ? sorted[0].relPath : null;
 
@@ -645,6 +661,12 @@ filterInput.addEventListener('keydown', (e) => {
     renderFileList();
     filterInput.blur();
 });
+
+// byConflictThenPath sorts conflicted files first: they have to be dealt with.
+function byConflictThenPath(a, b) {
+    if (a.conflicted !== b.conflicted) return a.conflicted ? -1 : 1;
+    return a.relPath.localeCompare(b.relPath);
+}
 
 function iconFor(entry) {
     if (entry.conflicted) return '<span class="icon icon-conflict">⚠</span>';
@@ -684,7 +706,7 @@ function visibleFiles() {
                 f.relPath.toLowerCase().includes(state.filterQuery)
             );
         })
-        .sort((a, b) => a.relPath.localeCompare(b.relPath));
+        .sort(byConflictThenPath);
 }
 
 // stepFile selects the next (dir > 0) or previous (dir < 0) file, wrapping
@@ -714,7 +736,9 @@ function renderFileList() {
         return;
     }
 
-    fileListEl.innerHTML = files
+    const left = state.comparison.conflicts;
+    const count = left ? `<div class="conflict-count">⚠ ${left} conflicted file${left === 1 ? '' : 's'} left</div>` : '';
+    fileListEl.innerHTML = count + files
         .map(
             (f) => `
         <div class="file-row${f.relPath === state.selectedRelPath ? ' selected' : ''}" data-relpath="${escapeHtml(f.relPath)}">
@@ -766,9 +790,11 @@ async function selectFile(relPath) {
         state.mergeTouched = false;
         state.conflicts = [];
         state.conflictChoices = [];
+        state.conflictInfo = null;
         if (diff.conflicted) {
-            state.conflicts = (await GetConflicts(relPath)) || [];
-            state.conflictChoices = state.conflicts.map(() => '');
+            const info = await GetConflicts(relPath);
+            if (seq !== selectFileSeq) return;
+            loadConflictDraft(relPath, info);
             if (!sameFile) state.diffView = 'conflicts';
         } else if (state.diffView === 'conflicts') {
             state.diffView = state.defaultView;
@@ -797,9 +823,10 @@ async function reloadAfterSave(relPath, msg) {
 // renderMergeStatus fills the banner above the diff with the selected file's
 // last save this session, or empties it.
 function renderMergeStatus(diff) {
+    const finish = finishHtml();
     const s = diff?.mergeStatus;
     if (!s) {
-        mergeStatusEl.innerHTML = '';
+        mergeStatusEl.innerHTML = finish;
         return;
     }
     const safe = s.state === 'safe';
@@ -812,7 +839,7 @@ function renderMergeStatus(diff) {
     }
     details.push(`${s.backup} kept`);
     if (safe && diff.conflicted) details.push('mark resolved to stage it');
-    mergeStatusEl.innerHTML = `
+    mergeStatusEl.innerHTML = `${finish}
         <div class="merge-status-banner ${safe ? 'safe' : 'check'}">
             <span class="merge-status-title">${safe ? '◆ Merged safely to' : '▲ Check this merge to'} ${escapeHtml(s.target)}</span>
             <span class="merge-status-detail">${details.map(escapeHtml).join(' · ')}</span>
@@ -943,11 +970,11 @@ function externalActionsHtml(diff) {
             buttons.push(`<button class="btn btn-ghost btn-small" data-open-side="right" title="Open the right file in your editor (e)">Open right</button>`);
         }
     }
-    buttons.push(`<button class="btn btn-ghost btn-small" id="external-diff-btn" title="${info.diffToolConfigured ? 'Open this file pair in your diff tool (d)' : noDiffTool}">External diff</button>`);
+    if (!state.comparison?.mergetool) buttons.push(`<button class="btn btn-ghost btn-small" id="external-diff-btn" title="${info.diffToolConfigured ? 'Open this file pair in your diff tool (d)' : noDiffTool}">External diff</button>`);
     if (state.comparison?.dirs && info.canDirDiff) {
         buttons.push(`<button class="btn btn-ghost btn-small" id="dir-diff-btn" title="Open both folders in your diff tool">Folders in diff tool</button>`);
     }
-    if (diff.conflicted) {
+    if (diff.conflicted && !state.comparison?.mergetool) {
         buttons.push(`<button class="btn btn-ghost btn-small" id="resolve-conflict-btn" title="Resolve in your external merge tool (git mergetool)">Merge tool</button>`);
     }
     return `<div class="external-actions">${buttons.join('')}</div>`;
@@ -1192,8 +1219,36 @@ const CHOICE_LABELS = {
     'both-theirs-first': 'Both (theirs first)',
 };
 
-function choiceLines(block, choice) {
-    switch (choice) {
+// loadConflictDraft shows info's conflicts, with the choices made on them
+// earlier. A conflict that has changed since starts again.
+function loadConflictDraft(relPath, info) {
+    const key = (b) => JSON.stringify([b.ours, b.theirs]);
+    const old = state.conflictDrafts.get(relPath);
+    const draft = { blocks: info.blocks || [], choices: [], custom: [], whole: old?.whole || '', editing: null };
+    const left = (old?.blocks || []).map((b, i) => ({ key: key(b), i }));
+    draft.blocks.forEach((b, i) => {
+        const at = left.findIndex((o) => o.key === key(b));
+        const from = at < 0 ? -1 : left.splice(at, 1)[0].i;
+        draft.choices[i] = from < 0 ? '' : old.choices[from];
+        draft.custom[i] = from < 0 ? '' : old.custom[from];
+        if (from >= 0 && old.editing?.index === from) draft.editing = { index: i, text: old.editing.text };
+    });
+    state.conflictDrafts.set(relPath, draft);
+    state.conflictInfo = info;
+    state.conflicts = draft.blocks;
+    state.conflictChoices = draft.choices;
+}
+
+function conflictDraft() {
+    return state.conflictDrafts.get(state.diff?.relPath);
+}
+
+function linesOf(text) {
+    return text === '' ? [] : text.replace(/\n$/, '').split('\n');
+}
+
+function choiceLines(block, i) {
+    switch (state.conflictChoices[i]) {
         case 'ours':
             return block.ours || [];
         case 'theirs':
@@ -1202,6 +1257,8 @@ function choiceLines(block, choice) {
             return [...(block.ours || []), ...(block.theirs || [])];
         case 'both-theirs-first':
             return [...(block.theirs || []), ...(block.ours || [])];
+        case 'custom':
+            return linesOf(conflictDraft().custom[i]);
     }
     return [];
 }
@@ -1211,9 +1268,72 @@ function codeLines(lines, cls) {
     return `<div class="conflict-code ${cls}">${lines.map((l) => `<div>${escapeHtml(l) || '&nbsp;'}</div>`).join('')}</div>`;
 }
 
+function rowCell(has, same, text, spans, side) {
+    if (!has) return `<div class="conflict-cell blank"></div>`;
+    const html = spans?.length
+        ? spans.map((s) => (s.changed ? `<mark>${escapeHtml(s.text)}</mark>` : escapeHtml(s.text))).join('')
+        : escapeHtml(text);
+    return `<div class="conflict-cell ${same ? 'same' : side}">${html || '&nbsp;'}</div>`;
+}
+
+function sideHeading(name, meaning, label) {
+    const cls = name.toLowerCase();
+    return `<div class="conflict-side-label ${cls}">${name} <span>${escapeHtml([meaning, label].filter(Boolean).join(' · '))}</span></div>`;
+}
+
+function sidesHtml(b) {
+    const op = state.comparison?.operation || {};
+    const rows = (b.rows || [])
+        .map((r) => rowCell(r.hasOurs, r.same, r.ours, r.oursSpans, 'ours') + rowCell(r.hasTheirs, r.same, r.theirs, r.theirsSpans, 'theirs'))
+        .join('');
+    return `<div class="conflict-sides">
+            ${sideHeading('Ours', op.ours, b.oursLabel)}
+            ${sideHeading('Theirs', op.theirs, b.theirsLabel)}
+            ${rows}
+        </div>`;
+}
+
+// conflictPosition says which of the conflicted files this is.
+function conflictPosition(diff) {
+    const files = [...(state.comparison?.files ?? [])].filter((f) => f.conflicted).sort(byConflictThenPath);
+    if (files.length < 2) return '';
+    return `<span>File ${files.findIndex((f) => f.relPath === diff.relPath) + 1} of ${files.length} conflicted</span>`;
+}
+
+function renderWholeFileConflict(diff) {
+    const info = state.conflictInfo;
+    const draft = conflictDraft();
+    const op = state.comparison?.operation || {};
+    const button = (side, has, meaning) => `
+        <button class="btn btn-small ${draft.whole === side ? 'btn-primary' : 'btn-ghost'}" data-whole="${side}">
+            ${has ? `Keep ${side}` : `Delete the file (${side} doesn't have it)`}${meaning ? ` · ${escapeHtml(meaning)}` : ''}
+        </button>`;
+    contentBodyEl.innerHTML = `
+        <div class="conflict-done">
+            <div class="stats">${conflictPosition(diff)}</div>
+            <p><strong>${escapeHtml(diff.displayName)}</strong> · ${escapeHtml(info.kind)}.
+            ${info.binary ? 'This is a binary file, so the choice is for the whole file.' : 'One side deleted or moved this file, so the choice is for the whole file.'}
+            A copy of the current file is kept as <code>.orig</code>.</p>
+            <div class="conflict-whole">${button('ours', info.hasOurs, op.ours)}${button('theirs', info.hasTheirs, op.theirs)}</div>
+            <button class="btn btn-primary btn-small" id="conflict-whole-save" ${draft.whole ? '' : 'disabled title="Choose a side first"'}>Resolve</button>
+        </div>`;
+    contentBodyEl.querySelectorAll('[data-whole]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            draft.whole = btn.dataset.whole;
+            rerenderConflicts();
+        });
+    });
+    el('conflict-whole-save').addEventListener('click', resolveWholeFile);
+}
+
 function renderConflicts(diff) {
+    if (state.conflictInfo?.whole) {
+        renderWholeFileConflict(diff);
+        return;
+    }
     const blocks = state.conflicts;
     const choices = state.conflictChoices;
+    const editing = conflictDraft()?.editing;
     const resolved = choices.filter((c) => c).length;
     const total = blocks.length;
 
@@ -1221,7 +1341,7 @@ function renderConflicts(diff) {
         contentBodyEl.innerHTML = `
             <div class="conflict-done">
                 <p>No conflict markers left in <strong>${escapeHtml(diff.displayName)}</strong>, but git still lists it as conflicted.</p>
-                <button class="btn btn-primary btn-small" id="conflict-mark">Mark resolved (git add)</button>
+                <button class="btn btn-primary btn-small" id="conflict-mark">Mark resolved${state.comparison?.mergetool ? '' : ' (git add)'}</button>
             </div>`;
         el('conflict-mark').addEventListener('click', () => saveConflicts(true));
         return;
@@ -1230,10 +1350,12 @@ function renderConflicts(diff) {
     const cards = blocks
         .map((b, i) => {
             const choice = choices[i];
+            const isEditing = editing?.index === i;
+            const badge = choice === 'custom' ? 'Edited' : CHOICE_LABELS[choice];
             const head = `<div class="conflict-card-head">
                 <span class="conflict-title">Conflict ${i + 1} of ${total}</span>
                 <span class="conflict-line">line ${b.startLine}</span>
-                ${choice ? `<span class="badge badge-resolved">${CHOICE_LABELS[choice]}</span>` : '<span class="badge badge-conflict">unresolved</span>'}
+                ${choice ? `<span class="badge badge-resolved">${badge}</span>` : '<span class="badge badge-conflict">unresolved</span>'}
                 <span class="spacer"></span>
                 ${Object.entries(CHOICE_LABELS)
                     .map(
@@ -1241,24 +1363,31 @@ function renderConflicts(diff) {
                             `<button class="btn btn-small ${choice === key ? 'btn-primary' : 'btn-ghost'}" data-block="${i}" data-choice="${key}">${label}</button>`
                     )
                     .join('')}
+                <button class="btn btn-small ${choice === 'custom' ? 'btn-primary' : 'btn-ghost'}" data-edit="${i}" title="Write the result yourself (c)">Edit…</button>
                 ${choice ? `<button class="btn btn-ghost btn-small" data-block="${i}" data-choice="">Undo</button>` : ''}
             </div>`;
-            const body = choice
-                ? `<div class="conflict-side result">
+            const base = b.hasBase
+                ? `<details class="conflict-base" ${state.showBase ? 'open' : ''}><summary>Common ancestor</summary>${codeLines(b.base, 'base')}</details>`
+                : '';
+            let body;
+            if (isEditing) {
+                body = `${sidesHtml(b)}${base}
+                    <div class="conflict-edit">
                         <div class="conflict-side-label">Result</div>
-                        ${codeLines(choiceLines(b, choice), 'result')}
-                   </div>`
-                : `<div class="conflict-sides">
-                        <div class="conflict-side">
-                            <div class="conflict-side-label ours">Ours <span>${escapeHtml(b.oursLabel)}</span></div>
-                            ${codeLines(b.ours, 'ours')}
+                        <textarea id="conflict-edit-text" spellcheck="false" rows="${Math.min(20, Math.max(4, linesOf(editing.text).length + 1))}">${'\n' + escapeHtml(editing.text)}</textarea>
+                        <div class="conflict-edit-actions">
+                            <button class="btn btn-primary btn-small" id="conflict-edit-use" title="Ctrl+Enter">Use this result</button>
+                            <button class="btn btn-ghost btn-small" id="conflict-edit-cancel" title="Esc">Cancel</button>
                         </div>
-                        <div class="conflict-side">
-                            <div class="conflict-side-label theirs">Theirs <span>${escapeHtml(b.theirsLabel)}</span></div>
-                            ${codeLines(b.theirs, 'theirs')}
-                        </div>
-                   </div>
-                   ${b.base ? `<details class="conflict-base"><summary>Common ancestor ${escapeHtml(b.baseLabel)}</summary>${codeLines(b.base, 'base')}</details>` : ''}`;
+                    </div>`;
+            } else if (choice) {
+                body = `<div class="conflict-side result">
+                        <div class="conflict-side-label">Result</div>
+                        ${codeLines(choiceLines(b, i), 'result')}
+                   </div>`;
+            } else {
+                body = sidesHtml(b) + base;
+            }
             return `<div class="conflict-card hunk-start${choice ? ' resolved' : ''}" data-index="${i}">
                 ${head}
                 ${b.before?.length ? codeLines(b.before, 'context') : ''}
@@ -1270,13 +1399,13 @@ function renderConflicts(diff) {
 
     contentBodyEl.innerHTML = `
         <div class="merge-toolbar">
-            <div class="stats"><span>${resolved} of ${total} resolved</span></div>
+            <div class="stats"><span>${resolved} of ${total} resolved</span>${conflictPosition(diff)}</div>
             <button class="btn btn-ghost btn-small" id="conflict-all-ours">All ours</button>
             <button class="btn btn-ghost btn-small" id="conflict-all-theirs">All theirs</button>
             <button class="btn btn-ghost btn-small" id="conflict-reset" ${resolved ? '' : 'disabled'}>Reset</button>
             <div class="spacer"></div>
             <button class="btn btn-ghost btn-small" id="conflict-save" ${resolved ? '' : 'disabled'} title="Write the chosen resolutions; unresolved conflicts keep their markers">Save</button>
-            <button class="btn btn-primary btn-small" id="conflict-save-mark" ${resolved === total ? '' : 'disabled title="Resolve every conflict first"'}>Save &amp; mark resolved</button>
+            <button class="btn btn-primary btn-small" id="conflict-save-mark" ${resolved === total ? '' : 'disabled title="Resolve every conflict first"'}>Save &amp; ${state.comparison?.mergetool ? 'finish' : 'mark resolved'}</button>
         </div>
         <div class="conflict-list">${cards}</div>`;
     updateStickyToolbar();
@@ -1284,6 +1413,24 @@ function renderConflicts(diff) {
     contentBodyEl.querySelectorAll('[data-choice]').forEach((btn) => {
         btn.addEventListener('click', () => setConflictChoice(Number(btn.dataset.block), btn.dataset.choice));
     });
+    contentBodyEl.querySelectorAll('[data-edit]').forEach((btn) => {
+        btn.addEventListener('click', () => editConflict(Number(btn.dataset.edit)));
+    });
+    const text = el('conflict-edit-text');
+    if (text) {
+        text.addEventListener('input', () => {
+            editing.text = text.value;
+        });
+        text.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeConflictEdit(false);
+            else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) closeConflictEdit(true);
+            else return;
+            e.preventDefault();
+            e.stopPropagation();
+        });
+        el('conflict-edit-use').addEventListener('click', () => closeConflictEdit(true));
+        el('conflict-edit-cancel').addEventListener('click', () => closeConflictEdit(false));
+    }
     el('conflict-all-ours').addEventListener('click', () => setAllConflicts('ours'));
     el('conflict-all-theirs').addEventListener('click', () => setAllConflicts('theirs'));
     el('conflict-reset').addEventListener('click', () => setAllConflicts(''));
@@ -1298,46 +1445,171 @@ function rerenderConflicts() {
     contentBodyEl.scrollTop = top;
 }
 
-function setConflictChoice(i, choice) {
-    state.conflictChoices[i] = choice;
-    rerenderConflicts();
+function highlightConflict(i) {
+    contentBodyEl.querySelector('.conflict-card.hunk-current')?.classList.remove('hunk-current');
     const card = contentBodyEl.querySelector(`.conflict-card[data-index="${i}"]`);
     card?.classList.add('hunk-current');
+    return card;
+}
+
+function setConflictChoice(i, choice) {
+    state.conflictChoices[i] = choice;
+    const draft = conflictDraft();
+    if (draft?.editing?.index === i) draft.editing = null;
+    rerenderConflicts();
+    highlightConflict(i);
 }
 
 function setAllConflicts(choice) {
-    state.conflictChoices = state.conflicts.map(() => choice);
+    state.conflictChoices.fill(choice);
+    const draft = conflictDraft();
+    if (draft) draft.editing = null;
     rerenderConflicts();
+}
+
+// editConflict opens a conflict's result for writing by hand, starting from the
+// choice made so far, or else both sides.
+function editConflict(i) {
+    const draft = conflictDraft();
+    const block = state.conflicts[i];
+    if (!draft || !block) return;
+    const lines = state.conflictChoices[i] ? choiceLines(block, i) : [...(block.ours || []), ...(block.theirs || [])];
+    draft.editing = { index: i, text: lines.length ? lines.join('\n') + '\n' : '' };
+    rerenderConflicts();
+    highlightConflict(i);
+    el('conflict-edit-text')?.focus();
+}
+
+function closeConflictEdit(use) {
+    const draft = conflictDraft();
+    if (!draft?.editing) return;
+    const { index, text } = draft.editing;
+    draft.editing = null;
+    if (use) {
+        draft.custom[index] = text;
+        draft.choices[index] = 'custom';
+    }
+    rerenderConflicts();
+    highlightConflict(index);
+    if (use) goToNextUnresolved(index);
+}
+
+function currentConflict() {
+    const current = contentBodyEl.querySelector('.conflict-card.hunk-current');
+    return current ? Number(current.dataset.index) : state.conflictChoices.findIndex((c) => !c);
+}
+
+function goToNextUnresolved(i) {
+    const next = state.conflictChoices.findIndex((c, j) => j > i && !c);
+    if (next < 0) return;
+    const card = highlightConflict(next);
+    card.style.scrollMarginTop = `${stickyToolbarHeight() + 8}px`;
+    card.scrollIntoView({ block: 'start' });
 }
 
 // conflictKey applies a choice to the highlighted conflict (from ]/[), or to
 // the first unresolved one.
 function conflictKey(choice) {
-    const current = contentBodyEl.querySelector('.conflict-card.hunk-current');
-    let i = current ? Number(current.dataset.index) : state.conflictChoices.findIndex((c) => !c);
+    if (state.conflictInfo?.whole) {
+        if (choice === 'ours' || choice === 'theirs' || choice === '') {
+            conflictDraft().whole = choice;
+            rerenderConflicts();
+        }
+        return;
+    }
+    const i = currentConflict();
     if (i < 0) return;
     setConflictChoice(i, choice);
-    if (!choice) return;
-    // Move on to the next unresolved conflict.
-    const next = state.conflictChoices.findIndex((c, j) => j > i && !c);
-    if (next < 0) return;
-    contentBodyEl.querySelector('.conflict-card.hunk-current')?.classList.remove('hunk-current');
-    const card = contentBodyEl.querySelector(`.conflict-card[data-index="${next}"]`);
-    card.classList.add('hunk-current');
-    card.style.scrollMarginTop = `${stickyToolbarHeight() + 8}px`;
-    card.scrollIntoView({ block: 'start' });
+    if (choice) goToNextUnresolved(i);
 }
 
-async function saveConflicts(markResolved) {
+async function saveConflicts(markResolved, allowMarkers = false) {
     const diff = state.diff;
-    if (!diff) return;
+    const draft = conflictDraft();
+    if (!diff || !draft) return;
+    if (draft.editing) {
+        setStatus('Use or cancel the result being edited first.', 'warning');
+        return;
+    }
     try {
-        const msg = await SaveConflicts(diff.relPath, state.conflictChoices, markResolved);
-        await reloadAfterSave(diff.relPath, msg);
+        const res = await SaveConflicts({
+            relPath: diff.relPath,
+            hash: state.conflictInfo.hash,
+            choices: draft.choices,
+            custom: draft.custom,
+            markResolved,
+            allowMarkers,
+        });
+        if (res.changed) {
+            await reloadComparison();
+            setStatus(res.message, 'warning');
+        } else if (res.markerLine) {
+            const answer = await Dialogs.Question({
+                Title: 'Leftover conflict marker?',
+                Message: `Line ${res.markerLine} of ${diff.displayName} still looks like a conflict marker. Mark it resolved anyway?`,
+                Buttons: [{ Label: 'Mark resolved' }, { Label: 'Cancel', IsCancel: true, IsDefault: true }],
+            }).catch(() => 'Cancel');
+            if (answer === 'Mark resolved') await saveConflicts(markResolved, true);
+        } else if (res.quit) {
+            Application.Quit();
+        } else if (markResolved) {
+            await afterResolved(diff.relPath, res);
+        } else {
+            await reloadAfterSave(diff.relPath, res.message);
+        }
     } catch (err) {
         setStatus(goErrorMessage(err), 'error');
     }
 }
+
+async function resolveWholeFile() {
+    const diff = state.diff;
+    const side = conflictDraft()?.whole;
+    if (!diff || !side) return;
+    try {
+        await afterResolved(diff.relPath, await ResolveWholeFile(diff.relPath, side));
+    } catch (err) {
+        setStatus(goErrorMessage(err), 'error');
+    }
+}
+
+// afterResolved reloads once a file is staged and goes on to the next conflicted
+// file. After the last one, it says how to finish.
+async function afterResolved(relPath, res) {
+    state.conflictDrafts.delete(relPath);
+    if (res.finish) {
+        state.finish = { text: res.finish, command: res.command };
+        await reloadAfterSave(relPath, res.message);
+        renderContentHeader();
+        return;
+    }
+    const files = [...state.comparison.files].filter((f) => f.conflicted).sort(byConflictThenPath);
+    const at = files.findIndex((f) => f.relPath === relPath);
+    const next = files[at + 1] || files.find((f) => f.relPath !== relPath);
+    if (next) state.selectedRelPath = next.relPath;
+    await reloadComparison();
+    if (!statusbarEl.classList.contains('error')) setStatus(res.message, res.message.includes(' Check: ') ? 'warning' : 'success');
+}
+
+// finishHtml is the banner shown once every conflict is resolved.
+function finishHtml() {
+    if (!state.finish) return '';
+    const { text, command } = state.finish;
+    return `<div class="merge-status-banner safe">
+            <span class="merge-status-title">${escapeHtml(text)}</span>
+            ${command ? `<code>${escapeHtml(command)}</code><button class="btn btn-ghost btn-small" id="copy-finish-btn">Copy</button>` : ''}
+        </div>`;
+}
+
+mergeStatusEl.addEventListener('click', async (e) => {
+    if (!e.target.closest('#copy-finish-btn') || !state.finish) return;
+    try {
+        await Clipboard.SetText(state.finish.command);
+        setStatus('Copied.', 'success');
+    } catch (err) {
+        setStatus(goErrorMessage(err), 'error');
+    }
+});
 
 // ---------------------------------------------------------------------------
 // Merge mode
@@ -1717,7 +1989,10 @@ helpModal.addEventListener('mousedown', (e) => {
 // hasUnsavedPicks says whether quitting would lose merge picks or conflict
 // choices. Merge picks start all checked, so only a change counts.
 function hasUnsavedPicks() {
-    return state.mergeTouched || state.conflictChoices.some((c) => c);
+    return (
+        state.mergeTouched ||
+        [...state.conflictDrafts.values()].some((d) => d.whole || d.editing || d.choices.some((c) => c))
+    );
 }
 
 async function quitApp() {
@@ -1809,6 +2084,13 @@ document.addEventListener('keydown', (e) => {
     else if (state.diffView === 'conflicts') {
         const keyChoices = { o: 'ours', t: 'theirs', b: 'both', B: 'both-theirs-first', u: '' };
         if (e.key in keyChoices) conflictKey(keyChoices[e.key]);
+        else if (e.key === 'c' && !state.conflictInfo?.whole) {
+            e.preventDefault(); // or the c is typed into the box this opens
+            editConflict(currentConflict());
+        } else if (e.key === 'v') {
+            state.showBase = !state.showBase;
+            rerenderConflicts();
+        }
     }
 });
 
@@ -1840,8 +2122,19 @@ GetSettings()
     })
     .catch(() => {})
     // Pre-fill paths passed on the command line, and compare if both were given.
-    .then(() => GetInitialPaths())
-    .then((paths) => {
+    .then(() => Promise.all([GetInitialPaths(), IsMergetool(), GetInitialGit()]))
+    .then(([paths, mergetool, refs]) => {
+        if (mergetool) {
+            appEl.classList.add('mergetool');
+            loadGit('ours', '');
+            return;
+        }
+        if (refs?.length) {
+            document.querySelector('.mode-tab[data-mode="git"]').click();
+            [leftRefInput.value, rightRefInput.value] = refs;
+            loadGit(refs[0], refs[1], true);
+            return;
+        }
         const [left, right] = paths || [];
         if (left) leftPathInput.value = left;
         if (right) rightPathInput.value = right;

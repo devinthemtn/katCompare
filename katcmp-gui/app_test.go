@@ -44,6 +44,16 @@ func conflictRepo(t *testing.T) string {
 	return dir
 }
 
+// saveConflicts saves choices made on the file as it is now.
+func saveConflicts(t *testing.T, a *App, choices []string, mark bool) (*ConflictSaveResult, error) {
+	t.Helper()
+	dto, err := a.GetConflicts("f.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.SaveConflicts(ConflictSaveRequest{RelPath: "f.txt", Hash: dto.Hash, Choices: choices, MarkResolved: mark})
+}
+
 func TestConflictEndpoints(t *testing.T) {
 	dir := conflictRepo(t)
 	a := NewApp(nil)
@@ -51,26 +61,27 @@ func TestConflictEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blocks, err := a.GetConflicts("f.txt")
-	if err != nil || len(blocks) != 2 {
-		t.Fatalf("GetConflicts = %d blocks, %v; want 2", len(blocks), err)
+	dto, err := a.GetConflicts("f.txt")
+	if err != nil || len(dto.Blocks) != 2 {
+		t.Fatalf("GetConflicts = %+v, %v; want 2 blocks", dto, err)
 	}
+	blocks := dto.Blocks
 	if blocks[0].OursLabel != "HEAD" || blocks[0].TheirsLabel != "other" || len(blocks[0].After) == 0 {
 		t.Errorf("block 0 = %+v", blocks[0])
 	}
 
-	if _, err := a.SaveConflicts("f.txt", []string{"ours", ""}, true); err == nil {
+	if _, err := saveConflicts(t, a, []string{"ours", ""}, true); err == nil {
 		t.Fatal("mark resolved with an unresolved conflict should fail")
 	}
-	msg, err := a.SaveConflicts("f.txt", []string{"ours", ""}, false)
-	if err != nil || !strings.Contains(msg, "1 conflict(s) left") {
-		t.Fatalf("partial save: %q, %v", msg, err)
+	res, err := saveConflicts(t, a, []string{"ours", ""}, false)
+	if err != nil || !strings.Contains(res.Message, "1 conflict(s) left") {
+		t.Fatalf("partial save: %+v, %v", res, err)
 	}
-	if blocks, _ = a.GetConflicts("f.txt"); len(blocks) != 1 {
-		t.Fatalf("after partial save: %d blocks, want 1", len(blocks))
+	if dto, _ = a.GetConflicts("f.txt"); len(dto.Blocks) != 1 {
+		t.Fatalf("after partial save: %d blocks, want 1", len(dto.Blocks))
 	}
 
-	if _, err := a.SaveConflicts("f.txt", []string{"both"}, true); err != nil {
+	if _, err := saveConflicts(t, a, []string{"both"}, true); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Join(dir, "f.txt"))
@@ -268,12 +279,12 @@ func TestSaveConflictsStatusAndBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg, err := a.SaveConflicts("f.txt", []string{"ours", ""}, false)
+	res, err := saveConflicts(t, a, []string{"ours", ""}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(msg, "Check: 2 conflict marker line(s) remain") {
-		t.Errorf("partial save message = %q", msg)
+	if !strings.Contains(res.Message, "Check: 2 conflict marker line(s) remain") {
+		t.Errorf("partial save message = %q", res.Message)
 	}
 	if orig, _ := os.ReadFile(path + ".orig"); string(orig) != string(before) {
 		t.Errorf("backup = %q, want the previous version", orig)
@@ -286,7 +297,7 @@ func TestSaveConflictsStatusAndBackup(t *testing.T) {
 		t.Errorf("partial save status = %+v, want check", s)
 	}
 
-	if _, err := a.SaveConflicts("f.txt", []string{"both"}, true); err != nil {
+	if _, err := saveConflicts(t, a, []string{"both"}, true); err != nil {
 		t.Fatal(err)
 	}
 	result, err = a.LoadGitComparison("HEAD", "")

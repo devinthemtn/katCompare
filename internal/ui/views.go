@@ -43,9 +43,20 @@ func (m *Model) browseKeys() string {
 		return renderKeys(w, key{"Space", "line"}, key{"Enter", "block"}, key{"]/[", "change"}, key{"t", "target"},
 			key{"a/n", "all/none"}, key{"s", "save"}, key{"r", "reload"}, key{"Esc", "back"}, key{"h/l", "scroll"}, help)
 	case ViewModeConflict:
-		return renderKeys(w, key{"j/k", "conflict"}, key{"o/t", "ours/theirs"}, key{"b/B", "both"}, key{"s", "save"},
-			key{"A", "save & mark resolved"}, key{"u/U", "undo/all"}, key{"O/T", "all ours/theirs"},
-			key{"Esc", "back"}, key{"e", "edit"}, key{"R", "merge tool"}, help)
+		keys := []key{{"j/k", "conflict"}, {"o/t", "ours/theirs"}, {"b/B", "both"}, {"e", "edit this one"}, {"s", "save"}, {"A", "save & mark resolved"}}
+		if m.conflictFile == nil {
+			keys = []key{{"o/t", "ours/theirs"}, {"A", "resolve"}}
+		}
+		if len(m.conflicts) > 1 {
+			keys = append(keys, key{"n/p", "file"})
+		}
+		if m.conflictFile != nil {
+			keys = append(keys, key{"v", "ancestor"}, key{"PgUp/PgDn", "scroll"}, key{"u/U", "undo/all"}, key{"O/T", "all ours/theirs"}, key{"E", "edit file"})
+		}
+		if m.mergetool == nil {
+			keys = append(keys, key{"R", "merge tool"})
+		}
+		return renderKeys(w, append(keys, key{"Esc", "back"}, help)...)
 	case ViewModeDiff:
 		return renderKeys(w, key{"j/k", "line"}, key{"]/[", "change"}, key{"n/p", "file"}, key{"s", "view"}, key{"m", "merge"},
 			key{"Tab", "files"}, key{"e", "edit"}, key{"D", "diff tool"}, key{"h/l", "scroll"}, key{"r", "reload"}, help)
@@ -80,13 +91,18 @@ func (m *Model) comparisonKeys() []key {
 // ---- File list --------------------------------------------------------------
 
 func (m *Model) filesPaneTitle() string {
+	title := "Files"
 	files := m.getSortedFiles()
 	for i, f := range files {
 		if f == m.selectedFile {
-			return fmt.Sprintf("Files %d/%d", i+1, len(files))
+			title = fmt.Sprintf("Files %d/%d", i+1, len(files))
+			break
 		}
 	}
-	return "Files"
+	if n := len(m.conflicts); n > 0 {
+		title += " · " + plural(n, "conflict")
+	}
+	return title
 }
 
 // renderFileRows draws the file list's rows, keeping the selection in view.
@@ -279,7 +295,7 @@ func (m *Model) renderDiffPane(w int) (string, []string) {
 		title = fmt.Sprintf("%s · %s · identical", name, mode)
 	}
 	if m.conflicts[m.selectedFile] {
-		title = fmt.Sprintf("%s · CONFLICT: m resolves here, R uses your merge tool", name)
+		title = fmt.Sprintf("%s · CONFLICT: m resolves it", name)
 	}
 	if m.hScrollOffset > 0 {
 		title += fmt.Sprintf(" · →%d", m.hScrollOffset)
@@ -674,14 +690,25 @@ Merge
 
 Conflicts (m on a git conflict)
   j/k or ] / [           Move between conflicts
-  o / t                  Take ours / theirs
+  n / p                  Next/previous conflicted file
+  o / t                  Take ours / theirs. For a deleted or binary file, this
+                         chooses the whole file (or its deletion)
   b / B                  Take both, ours / theirs first
   u / U                  Undo this choice / every choice
   O / T                  Take ours / theirs for every conflict
+  e                      Write this conflict's result in your editor
+  v                      Show or hide the common ancestor
+  PgUp/PgDn, h/l         Scroll the conflict
   s                      Save the choices; the rest keep their markers
-  A                      Save and mark resolved (git add)
-  e / R                  Edit the file / use your merge tool
+  A                      Save and mark resolved (git add), then go to the next
+                         conflicted file. After the last one, katcmp shows the
+                         git command that finishes the merge or rebase
+  r                      Reload from disk, keeping choices that still apply
+  E / R                  Edit the file / use your merge tool
   Esc                    Back to the diff
+
+  Choices are kept for each file until you save or quit. In a rebase, ours is the
+  branch being rebased onto and theirs is your own commit.
 
 Copy (folders only)
   Space or Enter         Tick a file
@@ -724,6 +751,8 @@ External tools
                          OS default (terminal editors are preferred here)
   Diff/merge tool        git config diff.tool / merge.tool (e.g. nvimdiff, meld)
                          Terminal tools are preferred here
+  As git's merge tool    katcmp --mergetool "$BASE" "$LOCAL" "$REMOTE" "$MERGED"
+                         (see the README)
   As a diff tool (WSL)   Other programs should run: katcmp-win --wait
                          (see katcmp-win --help)
 

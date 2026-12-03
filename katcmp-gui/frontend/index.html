@@ -150,7 +150,7 @@
                         <dt><span class="help-ui">Unified</span></dt><dd>Single column with inserts and deletes inline</dd>
                         <dt><span class="help-ui">Side-by-side</span></dt><dd>Left and right files in parallel columns</dd>
                         <dt><span class="help-ui">Merge</span></dt><dd>Tick the changes to apply (▾ toggles a whole block), choose a target side, and save over that file — the old version is kept as <code>.orig</code></dd>
-                        <dt><span class="help-ui">Conflicts</span></dt><dd>For a git conflict: pick Ours, Theirs or Both for each conflict, then Save &amp; mark resolved (git add)</dd>
+                        <dt><span class="help-ui">Conflicts</span></dt><dd>For a git conflict: pick Ours, Theirs or Both for each conflict, or Edit… to write the result yourself, then Save &amp; mark resolved (git add). The next conflicted file opens by itself; after the last, the git command that finishes the merge is shown. For a deleted or binary file, choose a side for the whole file</dd>
                         <dt><span class="help-ui">● ○ ▲</span></dt><dd>Merge view: <b>Saved</b> means nothing is checked and the file matches this view, <b>Unsaved</b> says what saving would do (ticking a change makes the target match the other side, so with Apply to right, a ticked insertion is removed from the right file), and <b>Changed on disk</b> means the file changed after it was loaded (saving would replace those edits, keeping the current version as <code>.orig</code>). It's checked when you change a pick or return to the window</dd>
                         <dt><span class="help-ui">◆ merged · safe</span></dt><dd>Saved this session: the file was read back and matches the merge, its <code>.orig</code> backup is good, and no conflict markers remain. Unchecked changes don't count against it, and neither do outside edits made before the save</dd>
                         <dt><span class="help-ui">▲ merged · check</span></dt><dd>Saved, but one of those checks failed; the banner above the diff says which. The status clears if the file changes</dd>
@@ -166,6 +166,7 @@
                         <dt><kbd>e</kbd></dt><dd>Edit the right (or working-tree) file</dd>
                         <dt><kbd>]</kbd> / <kbd>[</kbd></dt><dd>Jump to the next / previous change</dd>
                         <dt><kbd>o</kbd> <kbd>t</kbd> <kbd>b</kbd> <kbd>B</kbd> <kbd>u</kbd></dt><dd>Conflicts view: take ours / theirs / both / both (theirs first) / undo for the highlighted conflict</dd>
+                        <dt><kbd>c</kbd> <kbd>v</kbd></dt><dd>Conflicts view: write the highlighted conflict's result / show or hide common ancestors</dd>
                         <dt><kbd>d</kbd></dt><dd>Open the file pair in your external diff tool</dd>
                         <dt><kbd>f</kbd></dt><dd>Focus: hide the file list and paths bar and shrink the file bars to one row each. Press again to bring it all back</dd>
                         <dt><kbd>l</kbd></dt><dd>Collapse or show the file list</dd>

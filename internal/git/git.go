@@ -46,36 +46,17 @@ type FileStatus struct {
 	Path       string
 	Status     byte // 'M' modified, 'A' added, 'D' deleted, 'R' renamed
 	Conflicted bool // unmerged: has conflicts from a merge/rebase in progress
-}
-
-// ConflictedFiles returns the unmerged (conflicted) paths in the working tree.
-func ConflictedFiles(root string) ([]string, error) {
-	out, err := proc.Command("git", "-C", root, "diff", "--name-only", "--diff-filter=U").Output()
-	if err != nil {
-		return nil, fmt.Errorf("git diff failed: %w", err)
-	}
-	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line != "" {
-			files = append(files, line)
-		}
-	}
-	return files, nil
+	Kind       Kind // how it conflicts, when Conflicted
 }
 
 // ChangedFiles returns files that differ between leftRef and the target.
 // If rightRef is empty the target is the working tree (staged + unstaged changes).
 // If rightRef is non-empty the target is that git ref.
 func ChangedFiles(root, leftRef, rightRef string) ([]FileStatus, error) {
-	var args []string
-	if rightRef == "" {
-		// Compare ref against working tree: staged + unstaged combined
-		// Use leftRef...HEAD equivalent: just diff leftRef vs working tree
-		args = []string{"-C", root, "diff", "--name-status", leftRef}
-	} else {
-		args = []string{"-C", root, "diff", "--name-status", leftRef, rightRef}
+	args := []string{"-C", root, "diff", "--name-status", "-z", leftRef}
+	if rightRef != "" {
+		args = append(args, rightRef)
 	}
-
 	out, err := proc.Command("git", args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("git diff failed: %w", err)
@@ -84,52 +65,57 @@ func ChangedFiles(root, leftRef, rightRef string) ([]FileStatus, error) {
 	var staged []byte
 	if rightRef == "" {
 		// Also include files that are staged but not yet in a commit vs leftRef
-		staged, _ = proc.Command("git", "-C", root, "diff", "--cached", "--name-status", leftRef).Output()
+		staged, _ = proc.Command("git", "-C", root, "diff", "--cached", "--name-status", "-z", leftRef).Output()
 	}
 
 	seen := make(map[string]bool)
 	var files []FileStatus
-
 	for _, chunk := range [][]byte{out, staged} {
-		for _, line := range strings.Split(strings.TrimSpace(string(chunk)), "\n") {
-			if line == "" {
-				continue
-			}
-			parts := strings.Fields(line)
-			if len(parts) < 2 {
-				continue
-			}
-			// Rename lines look like "R100\told\tnew" — use the destination (last field)
-			path := parts[len(parts)-1]
-			status := parts[0][0]
-			if status == 'R' || status == 'U' {
-				status = 'M' // treat rename/unmerged as modified for display purposes
-			}
-			if !seen[path] {
-				seen[path] = true
-				files = append(files, FileStatus{Path: path, Status: status})
+		for _, fs := range parseNameStatus(string(chunk)) {
+			if !seen[fs.Path] {
+				seen[fs.Path] = true
+				files = append(files, fs)
 			}
 		}
 	}
 
 	if rightRef == "" {
 		// Mark files with merge conflicts; they only exist in the working tree.
-		conflicted, _ := ConflictedFiles(root)
-		for _, path := range conflicted {
-			found := false
-			for i := range files {
-				if files[i].Path == path {
-					files[i].Conflicted = true
-					found = true
-				}
+		unmerged, _ := Unmerged(root)
+		for i := range files {
+			if kind, ok := unmerged[files[i].Path]; ok {
+				files[i].Conflicted, files[i].Kind = true, kind
+				delete(unmerged, files[i].Path)
 			}
-			if !found {
-				files = append(files, FileStatus{Path: path, Status: 'M', Conflicted: true})
-			}
+		}
+		for path, kind := range unmerged {
+			files = append(files, FileStatus{Path: path, Status: 'M', Conflicted: true, Kind: kind})
 		}
 	}
 
 	return files, nil
+}
+
+// parseNameStatus reads git diff --name-status -z: a status, then a path, or
+// two paths for a rename or copy, of which the second is the new one. Without
+// -z, git quotes names that aren't plain ASCII.
+func parseNameStatus(out string) []FileStatus {
+	var files []FileStatus
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields) && fields[i] != ""; i += 2 {
+		status := fields[i][0]
+		if status == 'R' || status == 'C' {
+			i++
+			if i+1 >= len(fields) {
+				break
+			}
+		}
+		if status == 'R' || status == 'U' {
+			status = 'M' // treat rename/unmerged as modified for display purposes
+		}
+		files = append(files, FileStatus{Path: fields[i+1], Status: status})
+	}
+	return files
 }
 
 // FileAtRef returns the content of path at the given git ref.

@@ -44,6 +44,18 @@ func TestDialogStartDir(t *testing.T) {
 	}
 }
 
+func TestInitialGit(t *testing.T) {
+	for _, tc := range []struct{ args, want []string }{
+		{nil, []string{"HEAD", ""}},
+		{[]string{"main"}, []string{"main", ""}},
+		{[]string{"a", "b", "c"}, []string{"a", "b"}},
+	} {
+		if got := initialGit(tc.args); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("initialGit(%v) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
 func TestInitialPaths(t *testing.T) {
 	wd := t.TempDir()
 	t.Chdir(wd)
@@ -279,8 +291,8 @@ func TestConflictErrors(t *testing.T) {
 	if _, err := a.LoadGitComparison("HEAD", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.SaveConflicts("f.txt", []string{"ours"}, false); err == nil ||
-		!strings.Contains(err.Error(), "changed on disk") {
-		t.Errorf("wrong number of choices: %v", err)
+	res, err := saveConflicts(t, a, []string{"ours"}, false)
+	if err != nil || !res.Changed {
+		t.Errorf("wrong number of choices: %+v, %v", res, err)
 	}
 }

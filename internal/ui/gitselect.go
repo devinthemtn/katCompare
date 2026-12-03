@@ -13,6 +13,9 @@ import (
 // openGitSelect switches to the git ref picker, pre-filled with the current
 // git comparison (or HEAD vs the working tree).
 func (m *Model) openGitSelect() {
+	if m.refuseInMergetool() {
+		return
+	}
 	root, err := git.FindRoot()
 	if err != nil {
 		m.errorMsg = err.Error()

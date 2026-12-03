@@ -14,7 +14,7 @@ katCompare is a fast, color-coded diff and merge tool written in Go that is clea
 - 🌱 **Git-aware** — diff any ref against another ref, or against your working tree, without leaving the app
 - 📁 **Whole-directory comparison** — recursively finds every text file on both sides and flags identical (✓), different (✗), and one-side-only files
 - 🔀 **Cherry-pick merging** — choose individual lines or whole blocks of changes to apply and save them over the target file (the previous version is kept as `<file>.orig`)
-- ⚔️ **Built-in git conflict resolver** — step through each `<<<<<<<` conflict, take ours, theirs or both, then save and mark it resolved (`git add`)
+- ⚔️ **Built-in git conflict resolver** — step through each `<<<<<<<` conflict with the changed words highlighted, take ours, theirs or both, or write the result yourself, then mark the file resolved (`git add`) and go straight to the next. Also works as `git mergetool`
 - 📋 **Directory sync** — copy files that exist on only one side into the other, in either direction
 - 👥 **Unified or side-by-side** views, switchable instantly
 - ✏️ **Hand off to your own tools** — open a file in your editor at the line you're looking at, send the pair to your external diff tool (meld, kdiff3, VS Code, nvimdiff…), or resolve git merge conflicts with `git mergetool`
@@ -61,6 +61,7 @@ go install github.com/wailsapp/wails/v3/cmd/wails3@latest
 task build-gui         # Linux: needs GTK/WebKit -dev packages (see below)
 ./katcmp-gui/bin/katcmp-gui
 ./katcmp-gui/bin/katcmp-gui old.yaml new.yaml   # pre-fill both paths and compare right away
+./katcmp-gui/bin/katcmp-gui --git               # HEAD vs the working tree, with any conflicts
 ```
 
 Pick the **Files / Directories** tab to compare two paths (type them, use the native file/folder picker, or pass them on the command line), or the **Git** tab to compare refs — leave the right ref blank to compare against the working tree.
@@ -87,7 +88,7 @@ The desktop app lives in [`katcmp-gui/`](katcmp-gui/). It imports the same diff/
 - **Git mode**: diff a ref against another ref, or a ref against the working tree
 - **Unified** and **side-by-side** diff views, color-coded like the TUI (blue = added, red = deleted)
 - **Merge view**: tick which insertions/deletions to apply (per line, or ▾ for a whole block), then save over the target file; the old version is kept as `<file>.orig`. A side that is a git revision can't be a target
-- **Conflicts view**: opens automatically for a conflicted file in git mode. Each conflict is a card showing Ours and Theirs; pick **Ours / Theirs / Both**, then **Save & mark resolved** (`git add`). Keys: `]`/`[` move, `o`/`t`/`b`/`B` choose, `u` undo
+- **Conflicts view**: opens automatically for a conflicted file in git mode. Each conflict is a card showing Ours and Theirs; pick **Ours / Theirs / Both**, or **Edit…** to write the result, then **Save & mark resolved** (`git add`). The next conflicted file opens by itself, and after the last one the git command that finishes the merge is shown. For a file that one side deleted, or a binary file, choose a side for the whole file. Choices are kept while you look at other files. Keys: `]`/`[` move, `o`/`t`/`b`/`B` choose, `c` edit, `v` common ancestors, `u` undo
 - **Copy**: copy files that exist on only one side into the other directory, in either direction
 - Path autocomplete and native file/folder picker dialogs
 - File-list filtering
@@ -285,15 +286,22 @@ The status line says what saving will do. A ticked change makes the target match
 - **r**: Reload from disk
 - **Esc**: Back to the diff
 
-#### Conflicts (`m` on a git conflict)
+#### Conflicts (`Enter` or `m` on a git conflict)
+Conflicted files are listed first. Ours and theirs are labelled with what they are, since in a rebase ours is the branch you're rebasing onto and theirs is your own commit.
+
 - **↑/↓**, **j/k** or **]**/**[**: Move between conflicts
-- **o** / **t**: Take ours / theirs
+- **n** / **p**: Next / previous conflicted file (choices are kept)
+- **o** / **t**: Take ours / theirs. For a file that one side deleted, or a binary file, this chooses the whole file, or its deletion
+- **e**: Write this conflict's result in your editor
+- **v**: Show or hide the common ancestor
+- **PgUp/PgDn**, **h/l**: Scroll the conflict
 - **b** / **B**: Take both (ours first / theirs first)
 - **u** / **U**: Undo this choice / every choice
 - **O** / **T**: Take ours / theirs for every conflict
-- **s**: Save the chosen resolutions (unresolved conflicts keep their markers; the previous version is kept as `<file>.orig`)
-- **A**: Save and mark resolved (`git add`)
-- **e**: Edit the file at the current conflict
+- **s**: Save the chosen resolutions (unresolved conflicts keep their markers; the version before your first save is kept as `<file>.orig`). If the file changed on disk, nothing is saved and it's reloaded, keeping the choices that still apply
+- **A**: Save and mark resolved (`git add`), then go to the next conflicted file. After the last, the git command that finishes the merge or rebase is shown. katCompare never runs it. If lines that look like conflict markers remain, the first **A** warns and a second goes ahead
+- **r**: Reload from disk
+- **E**: Edit the file at the current conflict
 - **R**: Resolve in your external merge tool instead
 - **Esc**: Back to the diff
 
@@ -391,6 +399,16 @@ The **TUI prefers terminal tools** (vimdiff, nvimdiff, or a custom `difftool.<na
 - **Whole folders** open directly in tools that support directories (meld, kdiff3, Beyond Compare).
 - **Merge conflicts**: in git mode (ref vs working tree), files with unresolved conflicts during a merge or rebase are marked ⚠. Resolve them in the built-in conflict view (GUI **Conflicts**, TUI `m`), or with **Merge tool** / `R`, which runs `git mergetool -- <file>` and then reloads the list.
 
+### Using katCompare as git's merge tool
+
+```bash
+git config --global merge.tool katcmp
+git config --global mergetool.katcmp.cmd 'katcmp --mergetool "$BASE" "$LOCAL" "$REMOTE" "$MERGED"'
+git config --global mergetool.katcmp.trustExitCode true
+```
+
+Use `katcmp-gui` in place of `katcmp` for the GUI, or `katcmp-win --wait` for the Windows GUI from WSL. Then `git mergetool` opens each conflicted file in the resolver. **A** (GUI: **Save & finish**) saves it and exits with 0, and git stages it. Closing without that exits with 1, so git knows the file isn't resolved.
+
 ### Using katCompare as a diff tool (WSL)
 
 To have another program open its comparisons in the Windows GUI, run `katcmp-win --wait`:
@@ -435,7 +453,7 @@ After each save from the Merge or Conflicts view, both the GUI and the TUI check
 
 The status lasts until the app closes, and clears if the file changes.
 
-"Safe" doesn't mean the two sides now match, so unchecked changes only appear as "N skipped". It also doesn't cover edits made outside the app before the save: those are replaced, with the version they were in kept as `.orig`. Only the latest version is kept, so a second save overwrites the backup. A file that deliberately contains conflict markers reads as "check".
+"Safe" doesn't mean the two sides now match, so unchecked changes only appear as "N skipped". It also doesn't cover edits made outside the app before the save: those are replaced, with the version they were in kept as `.orig`. Only the latest version is kept, so a second save overwrites the backup, except in the Conflicts view, which keeps the version before your first save. A file that deliberately contains conflict markers reads as "check".
 
 The Merge toolbar also shows whether the target file matches the view right now:
 
@@ -556,7 +574,7 @@ examples/       # Sample files for testing
 | `/` | ✅ | ✅ | ❌ | ❌ | Filter the file list |
 | `s` | ✅ | ✅ | ✅ | ✅ | Switch view / Save / Copy |
 | `n/p` | ✅ | ✅ | ❌ | ❌ | Next/previous file |
-| `m` | ✅ | ✅ | ❌ | ❌ | Merge / resolve a conflict |
+| `m` | ✅ | ✅ | ❌ | ❌ | Merge / resolve a conflict (`Enter` too, on a conflicted file) |
 | `c` | ✅ | ✅ | ❌ | ❌ | Copy files on only one side |
 | `r` | ✅ | ✅ | ✅ | ❌ | Reload from disk |
 | `x` | ✅ | ✅ | ❌ | ❌ | Swap left and right |
@@ -638,6 +656,7 @@ Please feel free to submit issues, feature requests, or pull requests.
 - [x] Path autocomplete
 - [x] Integration with Git for ref/working-tree diffs
 - [x] Built-in git merge conflict resolution
+- [x] Works as git's merge tool
 - [x] Native desktop GUI (Wails) — see [Desktop GUI (Wails)](#desktop-gui-wails)
 - [ ] Syntax highlighting for code diffs
 - [ ] Three-way merge support

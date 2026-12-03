@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"katcompare/internal/conflict"
 	"katcompare/internal/differ"
 )
 
@@ -442,8 +441,6 @@ func saveChecked(path string, old []byte, content string) (*SaveReport, error) {
 		report.Issues = append(report.Issues, "the backup doesn't match the previous version")
 	}
 
-	if lines := conflict.MarkerLines(string(saved)); len(lines) > 0 {
-		report.Issues = append(report.Issues, fmt.Sprintf("%d conflict marker line(s) remain, first at line %d", len(lines), lines[0]))
-	}
+	report.Issues = append(report.Issues, markerIssues(string(saved))...)
 	return report, nil
 }

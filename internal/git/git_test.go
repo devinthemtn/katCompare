@@ -224,17 +224,6 @@ func conflictRepo(t *testing.T) string {
 	return dir
 }
 
-func TestConflictedFiles(t *testing.T) {
-	root := conflictRepo(t)
-	files, err := ConflictedFiles(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 1 || files[0] != "conflict.txt" {
-		t.Errorf("ConflictedFiles = %v, want [conflict.txt]", files)
-	}
-}
-
 func TestChangedFilesMarksConflicts(t *testing.T) {
 	root := conflictRepo(t)
 	files, err := ChangedFiles(root, "HEAD", "")
@@ -302,11 +291,11 @@ func TestMarkResolved(t *testing.T) {
 	if err := MarkResolved(root, "conflict.txt"); err != nil {
 		t.Fatal(err)
 	}
-	files, err := ConflictedFiles(root)
+	files, err := Unmerged(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(files) != 0 {
-		t.Errorf("ConflictedFiles after MarkResolved = %v, want none", files)
+		t.Errorf("Unmerged after MarkResolved = %v, want none", files)
 	}
 }

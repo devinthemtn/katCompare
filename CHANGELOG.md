@@ -5,6 +5,34 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Conflicts: write a result yourself (GUI **Edit…**, TUI `e`), see the common
+  ancestor, and get the words that differ highlighted.
+- Conflicts where one side deleted the file, or the file is binary, can be
+  resolved by choosing a side.
+- After a file is marked resolved, the next conflicted file opens. After the
+  last, the git command that finishes the merge or rebase is shown.
+- Ours and theirs say what they are, as they swap over in a rebase.
+- GUI: `--git [left_ref] [right_ref]` opens on a git comparison, as in the TUI
+  (and `katcmp-win --git`).
+- `--mergetool` runs `katcmp` or `katcmp-gui` as git's merge tool.
+
+### Changed
+- Conflicted files are listed first. In the TUI, `Enter` opens the resolver,
+  `e` edits one conflict and `E` the file, and long conflicts scroll.
+- Conflict choices are kept when changing files, reloading or using an editor,
+  and quitting the TUI with `q` warns about them.
+- Git comparisons start git once instead of once for each file.
+
+### Fixed
+- Files with spaces or non-ASCII characters in their names were left out of git
+  mode, and conflicted binary files were too.
+- Saving conflicts could replace edits made outside the app, or put choices on
+  the wrong conflicts.
+- Files with mixed line endings or incomplete markers could be marked resolved
+  with conflict markers still in them.
+- The `.orig` backup of a conflicted file was replaced by a second save.
+
 ## [2.0.0] - 2026-11-21
 
 ### Added

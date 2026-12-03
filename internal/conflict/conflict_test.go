@@ -130,3 +130,17 @@ func TestChoiceNames(t *testing.T) {
 		}
 	}
 }
+
+func TestMixedLineEndings(t *testing.T) {
+	in := "a\r\n<<<<<<< HEAD\no\r\n=======\nt\n>>>>>>> x\nz\r\n"
+	f := Parse(in)
+	if len(f.Blocks) != 1 {
+		t.Fatalf("blocks = %d, want 1", len(f.Blocks))
+	}
+	if got := f.Render(nil); got != in {
+		t.Errorf("unresolved Render = %q, want it unchanged", got)
+	}
+	if got := f.Render([]Choice{Ours}); got != "a\r\no\r\nz\r\n" {
+		t.Errorf("Render = %q", got)
+	}
+}

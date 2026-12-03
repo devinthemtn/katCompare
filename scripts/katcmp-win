@@ -14,6 +14,9 @@ katcmp-win: run the Windows build of katCompare from inside WSL.
 Usage:
   katcmp-win [left_path] [right_path]          Windows GUI, returns immediately
   katcmp-win --wait [left_path] [right_path]   Windows GUI, returns when its window closes
+  katcmp-win --wait --mergetool BASE LOCAL REMOTE MERGED
+                                               Windows GUI as git's merge tool
+  katcmp-win --git [left_ref] [right_ref]      Windows GUI on git changes and conflicts
   katcmp-win --tui [args]                      Windows TUI in this terminal
 
 Options:
@@ -23,7 +26,7 @@ Options:
 
 Paths that exist are converted to Windows paths automatically.
 
-Use --wait when another program runs katcmp-win as its diff tool. Those programs
+Use --wait when another program runs katcmp-win as its diff or merge tool. Those programs
 delete their temporary files as soon as the command returns, so without --wait
 the files can be gone before the GUI reads them. For example:
 
@@ -63,9 +66,11 @@ if [ ! -x "$exe" ]; then
 	exit 1
 fi
 
+refs=0
+[ "$1" = --git ] && refs=1 # refs aren't paths, even if a file has the same name
 for arg do
 	shift
-	if [ -e "$arg" ]; then
+	if [ "$refs" = 0 ] && [ -e "$arg" ]; then
 		arg=$(wslpath -aw "$arg")
 	fi
 	set -- "$@" "$arg"

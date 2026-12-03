@@ -16,6 +16,7 @@ import (
 	"katcompare/internal/external"
 	"katcompare/internal/file"
 	"katcompare/internal/git"
+	"katcompare/internal/gitload"
 	"katcompare/internal/merge"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -97,9 +98,17 @@ type Model struct {
 	overwriteArmed  bool   // warned about outside edits; the next s overwrites
 
 	// Conflict view: resolving git conflict markers in the selected file
-	conflictFile    *conflict.File
+	conflictFile    *conflict.File // nil for a whole-file conflict
+	conflictText    string         // the file as it was read
 	conflictChoices []conflict.Choice
 	conflictIdx     int
+	conflictScroll  int
+	conflictHScroll int
+	showBase        bool
+	drafts          map[string]*conflictDraft // choices so far, by file path
+	markArmed       bool                      // warned about leftover markers; the next A goes ahead
+	quitArmed       bool                      // warned about unsaved choices; the next q quits
+	editing         *conflictEdit             // the conflict open in the editor
 
 	// Copy view
 	copySelection map[string]bool // Maps relative path to whether to copy
@@ -151,6 +160,13 @@ type Model struct {
 	rightRef  string
 	conflicts map[string]bool
 
+	conflictInfo map[string]gitload.Conflict
+	operation    git.Operation // what the conflicts are from
+
+	// Running as git's merge tool
+	mergetool *gitload.Mergetool
+	merged    bool // saved with no conflicts left
+
 	// Git ref picker (ViewModeGitSelect)
 	gitRefs      []git.RefOption
 	gitSelInput  [2]string // left, right; right "" means the working tree
@@ -162,7 +178,7 @@ type Model struct {
 // externalDoneMsg is sent when an external editor, diff tool or merge tool
 // launched with tea.ExecProcess exits.
 type externalDoneMsg struct {
-	kind string // "edit" | "diff" | "merge"
+	kind string // "edit" | "diff" | "merge" | "conflict"
 	err  error
 }
 
@@ -520,6 +536,8 @@ func (m *Model) View() string {
 
 // handleKeyPress processes keyboard input
 func (m *Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m.markArmed = m.markArmed && msg.String() == "A"
+	m.quitArmed = m.quitArmed && msg.String() == "q"
 	switch m.viewMode {
 	case ViewModeOpen:
 		return m.handleOpenKeys(msg)
@@ -563,6 +581,9 @@ func (m *Model) openHelp() {
 
 // openPaths goes to the open screen.
 func (m *Model) openPaths() {
+	if m.refuseInMergetool() {
+		return
+	}
 	if m.gitMode {
 		m.inputLeft, m.inputRight = "", ""
 	}
@@ -854,7 +875,7 @@ func (m *Model) handleFilesKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "ctrl+c", "q":
-		return m, tea.Quit
+		return m, m.quit(msg.String())
 	case "?", "f1":
 		m.openHelp()
 	case "up", "k":
@@ -869,7 +890,13 @@ func (m *Model) handleFilesKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.moveSelection(-len(m.allFiles))
 	case "G", "end":
 		return m, m.moveSelection(len(m.allFiles))
-	case "enter", "tab", "ctrl+d":
+	case "enter":
+		if m.gitMode && m.conflicts[m.selectedFile] {
+			m.openConflictView()
+			return m, nil
+		}
+		m.focusDiff()
+	case "tab", "ctrl+d":
 		m.focusDiff()
 	case "/":
 		m.filterQuery, m.filterTyping = "", true
@@ -1041,7 +1068,7 @@ func (m *Model) handleDiffKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.clearMessages()
 	switch msg.String() {
 	case "ctrl+c", "q":
-		return m, tea.Quit
+		return m, m.quit(msg.String())
 
 	case "esc", "tab":
 		m.viewMode = ViewModeFileSelect
@@ -1332,6 +1359,9 @@ func (m *Model) openInEditor(side string) tea.Cmd {
 }
 
 func (m *Model) openInDiffTool() tea.Cmd {
+	if m.refuseInMergetool() {
+		return nil
+	}
 	comp, ok := m.allFiles[m.selectedFile]
 	if !ok {
 		return nil
@@ -1360,6 +1390,9 @@ func (m *Model) openInDiffTool() tea.Cmd {
 }
 
 func (m *Model) resolveConflict() tea.Cmd {
+	if m.refuseInMergetool() {
+		return nil
+	}
 	if !m.gitMode || !m.conflicts[m.selectedFile] {
 		m.errorMsg = "This file has no merge conflicts"
 		return nil
@@ -1382,6 +1415,10 @@ func (m *Model) handleExternalDone(msg externalDoneMsg) {
 		if !(msg.kind == "diff" && errors.As(msg.err, &exitErr) && exitErr.ExitCode() == 1) {
 			errText = msg.err.Error()
 		}
+	}
+	if msg.kind == "conflict" {
+		m.finishConflictEdit(errText)
+		return
 	}
 	if msg.kind != "diff" {
 		m.reloadComparison()
@@ -1457,7 +1494,7 @@ func (m *Model) handleMergeKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "ctrl+c", "q":
-		return m, tea.Quit
+		return m, m.quit(msg.String())
 
 	case "esc":
 		m.viewMode = ViewModeDiff
@@ -1573,7 +1610,7 @@ func (m *Model) handleCopyKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "ctrl+c", "q":
-		return m, tea.Quit
+		return m, m.quit(msg.String())
 
 	case "esc":
 		m.cursor, m.scrollOffset = 0, 0
@@ -1624,7 +1661,7 @@ func (m *Model) handleCopyKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleHelpKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c", "q":
-		return m, tea.Quit
+		return m, m.quit(msg.String())
 	case "up", "k":
 		m.helpScroll = max(0, m.helpScroll-1)
 	case "down", "j":
@@ -1667,7 +1704,7 @@ func (m *Model) loadRightPath() {
 func (m *Model) updateCommonFiles() {
 	if m.leftFile != nil && m.rightFile != nil {
 		m.gitMode = false
-		m.conflicts = nil
+		m.conflicts, m.conflictInfo = nil, nil
 		m.diffCache, m.diffOrder = nil, nil
 		m.diffGen++
 		m.allFiles = file.FindAllFiles(m.leftFile, m.rightFile)
@@ -1723,7 +1760,13 @@ func (m *Model) getSortedFiles() []string {
 			files = append(files, relPath)
 		}
 	}
-	sort.Strings(files)
+	// Conflicts come first: they're what has to be dealt with.
+	sort.Slice(files, func(i, j int) bool {
+		if a, b := m.conflicts[files[i]], m.conflicts[files[j]]; a != b {
+			return a
+		}
+		return files[i] < files[j]
+	})
 	m.sorted, m.sortedFor = files, key
 	return files
 }
@@ -1771,6 +1814,10 @@ func (m *Model) selectPreviousFile() {
 // rightRef is the newer ref; pass "" to compare leftRef against the working tree.
 func (m *Model) LoadGitComparison(leftRef, rightRef string) error {
 	m.applyConfig()
+	if m.mergetool != nil {
+		m.showGitFiles(m.mergetool.Dir(), "ours", "", m.mergetool.Files())
+		return nil
+	}
 	root, err := git.FindRoot()
 	if err != nil {
 		return err
@@ -1792,6 +1839,12 @@ func (m *Model) LoadGitComparison(leftRef, rightRef string) error {
 		}())
 	}
 
+	m.showGitFiles(root, leftRef, rightRef, gitload.Load(root, leftRef, rightRef, statuses))
+	return nil
+}
+
+// showGitFiles replaces the comparison with files from git.
+func (m *Model) showGitFiles(root, leftRef, rightRef string, files gitload.Files) {
 	rightLabel := rightRef
 	if rightLabel == "" {
 		rightLabel = "working tree"
@@ -1807,89 +1860,20 @@ func (m *Model) LoadGitComparison(leftRef, rightRef string) error {
 	m.leftFile = &file.FileInfo{Path: m.leftPath, Name: leftRef, IsDir: true}
 	m.rightFile = &file.FileInfo{Path: m.rightPath, Name: rightLabel, IsDir: true}
 
-	m.allFiles = make(map[string]*file.FileComparison)
 	m.selectedFile = ""
-
 	m.gitMode = true
 	m.gitRoot = root
 	m.leftRef = leftRef
 	m.rightRef = rightRef
-	m.conflicts = make(map[string]bool)
-
-	for _, fs := range statuses {
-		if fs.Conflicted {
-			m.conflicts[fs.Path] = true
-		}
-		comparison := &file.FileComparison{RelativePath: fs.Path}
-
-		switch fs.Status {
-		case 'A': // Added — only exists in right (working tree or rightRef)
-			var content string
-			if rightRef == "" {
-				content, err = git.ReadWorkingTreeFile(root, fs.Path)
-			} else {
-				content, err = git.FileAtRef(root, rightRef, fs.Path)
-			}
-			if err != nil {
-				continue
-			}
-			comparison.RightFile = &file.FileInfo{
-				Path:    filepath.Join(root, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: content,
-				Size:    int64(len(content)),
-			}
-			comparison.Source = file.SourceRight
-
-		case 'D': // Deleted — only exists in leftRef
-			content, err := git.FileAtRef(root, leftRef, fs.Path)
-			if err != nil {
-				continue
-			}
-			comparison.LeftFile = &file.FileInfo{
-				Path:    fmt.Sprintf("git:%s:%s", leftRef, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: content,
-				Size:    int64(len(content)),
-			}
-			comparison.Source = file.SourceLeft
-
-		default: // Modified — exists in both
-			leftContent, err := git.FileAtRef(root, leftRef, fs.Path)
-			if err != nil {
-				continue
-			}
-			var rightContent string
-			if rightRef == "" {
-				rightContent, err = git.ReadWorkingTreeFile(root, fs.Path)
-			} else {
-				rightContent, err = git.FileAtRef(root, rightRef, fs.Path)
-			}
-			if err != nil {
-				continue
-			}
-			lf := &file.FileInfo{
-				Path:    fmt.Sprintf("git:%s:%s", leftRef, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: leftContent,
-				Size:    int64(len(leftContent)),
-			}
-			rf := &file.FileInfo{
-				Path:    filepath.Join(root, fs.Path),
-				Name:    filepath.Base(fs.Path),
-				Content: rightContent,
-				Size:    int64(len(rightContent)),
-			}
-			comparison.LeftFile = lf
-			comparison.RightFile = rf
-			comparison.Source = file.SourceBoth
-		}
-
-		// Binary files are left out, as in a folder comparison.
-		if comparison.HasBinarySide() {
-			continue
-		}
-		m.allFiles[fs.Path] = comparison
+	m.allFiles = files.All
+	m.conflictInfo = files.Conflicts
+	m.conflicts = make(map[string]bool, len(files.Conflicts))
+	for path := range files.Conflicts {
+		m.conflicts[path] = true
+	}
+	m.operation = git.Operation{}
+	if rightRef == "" {
+		m.operation = git.CurrentOperation(root)
 	}
 
 	m.diffCache, m.diffOrder = nil, nil
@@ -1899,8 +1883,6 @@ func (m *Model) LoadGitComparison(leftRef, rightRef string) error {
 	m.refreshIdentical()
 	m.pruneIdentical()
 	m.syncSelectionToFilter()
-
-	return nil
 }
 
 // computeDiff reads one file's two sides and diffs them.

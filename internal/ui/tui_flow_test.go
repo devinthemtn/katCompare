@@ -1196,7 +1196,7 @@ func TestGitCompareWithoutCtrlG(t *testing.T) {
 	if m.viewMode != ViewModeGitSelect {
 		t.Errorf("F2 from the file list: view = %v", m.viewMode)
 	}
-	press(t, m, "esc", "enter", "f2")
+	press(t, m, "esc", "tab", "f2") // Enter opens a conflicted file in the resolver
 	if m.viewMode != ViewModeGitSelect {
 		t.Errorf("F2 from the diff: view = %v", m.viewMode)
 	}
