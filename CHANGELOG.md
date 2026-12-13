@@ -5,6 +5,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-13
+
+### Security
+- Built with Go 1.26.12, which fixes four vulnerabilities in the standard
+  library's `net/http` (GO-2026-7037, GO-2026-7049, GO-2026-7051 and
+  GO-2026-7052). They are reachable only through the GUI's local web view, so
+  the risk was low, but every binary carried the vulnerable code.
+
 ## [2.1.0] - 2026-12-13
 
 ### Added
@@ -129,7 +137,8 @@ First release: a TUI and a GUI for comparing files and folders, with external
 editor and diff tool support. Unknown file types are treated as text when
 they look like text.
 
-[Unreleased]: https://github.com/devinthemtn/katCompare/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/devinthemtn/katCompare/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/devinthemtn/katCompare/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/devinthemtn/katCompare/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/devinthemtn/katCompare/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/devinthemtn/katCompare/compare/v1.3.0...v1.4.0
