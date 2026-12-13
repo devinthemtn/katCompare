@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-13
+
 ### Added
 - Conflicts: write a result yourself (GUI **Edit…**, TUI `e`), see the common
   ancestor, and get the words that differ highlighted.
@@ -127,7 +129,8 @@ First release: a TUI and a GUI for comparing files and folders, with external
 editor and diff tool support. Unknown file types are treated as text when
 they look like text.
 
-[Unreleased]: https://github.com/devinthemtn/katCompare/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/devinthemtn/katCompare/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/devinthemtn/katCompare/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/devinthemtn/katCompare/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/devinthemtn/katCompare/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/devinthemtn/katCompare/compare/v1.2.0...v1.3.0
