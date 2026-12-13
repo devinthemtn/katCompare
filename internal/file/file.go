@@ -2,13 +2,17 @@ package file
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"katcompare/internal/safewrite"
 )
 
 // FileInfo represents information about a file or directory
@@ -48,6 +52,36 @@ func (fi *FileInfo) Text() (string, error) {
 		return "", err
 	}
 	return content.String(), nil
+}
+
+// ErrDestinationExists means a copy found a file already at its destination.
+var ErrDestinationExists = errors.New("already exists there, so it wasn't replaced")
+
+// CopyTo copies the file to dst, creating dst's folders. It never replaces a
+// file already at dst (that's ErrDestinationExists), which may have appeared
+// since the comparison was loaded. A file on disk keeps its permissions, such
+// as being executable.
+func (fi *FileInfo) CopyTo(dst string) error {
+	perm := fs.FileMode(0644)
+	if fi.onDisk {
+		info, err := os.Stat(fi.Path)
+		if err != nil {
+			return err
+		}
+		perm = info.Mode().Perm()
+	}
+	text, err := fi.Text()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
+	}
+	err = safewrite.CreateNew(dst, []byte(text), perm)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrDestinationExists
+	}
+	return err
 }
 
 // Options says what to leave out when loading a directory.

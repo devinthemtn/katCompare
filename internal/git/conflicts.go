@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"katcompare/internal/proc"
+	"katcompare/internal/safewrite"
 )
 
 // Kind is how two branches disagree about an unmerged file. Only the first two
@@ -88,7 +89,8 @@ func Unmerged(root string) (map[string]Kind, error) {
 
 // TakeSide resolves a whole-file conflict with one side's version ("ours" or
 // "theirs") and stages the result. If that side deleted the file, so does this.
-// A file in the working tree is first copied to <file>.orig.
+// A file in the working tree is first copied to <file>.orig, or the next free
+// backup name if that holds something else.
 func TakeSide(root, path string, kind Kind, side string) error {
 	has := kind.HasOurs()
 	if side == "theirs" {
@@ -104,7 +106,7 @@ func TakeSide(root, path string, kind Kind, side string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(full+".orig", old, info.Mode().Perm()); err != nil {
+		if _, err := safewrite.Backup(full, old, info.Mode().Perm()); err != nil {
 			return fmt.Errorf("failed to write backup: %w", err)
 		}
 	}

@@ -381,7 +381,7 @@ func TestSaveKeepsLineEndings(t *testing.T) {
 					result = New().ApplyToRight(diff, NewChangeSelection(diff))
 				}
 
-				report, err := SaveMerged(path, result)
+				report, err := NewTracker().SaveMerged(path, result)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -496,7 +496,7 @@ func mergeWith(t *testing.T, opts differ.Options, side, target, other string) st
 		diff := d.CompareStrings("l", "r", other, target)
 		result = New().ApplyToRight(diff, NewChangeSelection(diff))
 	}
-	if _, err := SaveMerged(path, result); err != nil {
+	if _, err := NewTracker().SaveMerged(path, result); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
@@ -704,7 +704,7 @@ func TestRandomFullMergesSaveExactBytes(t *testing.T) {
 			} else {
 				result = New().ApplyToRight(differ.New().CompareStrings("l", "r", other, target), none)
 			}
-			if _, err := SaveMerged(path, result); err != nil {
+			if _, err := NewTracker().SaveMerged(path, result); err != nil {
 				t.Fatal(err)
 			}
 			if got, _ := os.ReadFile(path); string(got) != target {

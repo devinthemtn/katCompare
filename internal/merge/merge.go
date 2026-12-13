@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"katcompare/internal/differ"
+	"katcompare/internal/safewrite"
 )
 
 // ChangeSelection represents which changes to apply
@@ -317,9 +318,13 @@ func (cs *ChangeSelection) ToggleBlock(diff *differ.FileDiff, lineIndex int) {
 	}
 }
 
-// writeWithBackup writes old to path+".orig" and content to path, keeping the
-// file's permissions, and returns the backup path.
-func writeWithBackup(path string, old []byte, content string) (string, error) {
+// writeWithBackup keeps old in a backup and writes content to path, keeping the
+// file's permissions, and returns the backup path. The backup is path.orig, or
+// the next free name if that holds something else (see safewrite.Backup).
+// keep, when it names an existing file, is used as the backup instead and left
+// as it is: it's the backup from an earlier save this session, which holds the
+// version from before any of them.
+func writeWithBackup(path string, old []byte, content, keep string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
@@ -327,11 +332,13 @@ func writeWithBackup(path string, old []byte, content string) (string, error) {
 	if info.IsDir() {
 		return "", fmt.Errorf("%s is a directory", path)
 	}
-	backup := path + ".orig"
-	if err := os.WriteFile(backup, old, info.Mode().Perm()); err != nil {
-		return "", fmt.Errorf("failed to write backup: %w", err)
+	backup := keep
+	if backup == "" || !backupExists(backup) {
+		if backup, err = safewrite.Backup(path, old, info.Mode().Perm()); err != nil {
+			return "", fmt.Errorf("failed to write backup: %w", err)
+		}
 	}
-	if err := os.WriteFile(path, []byte(content), info.Mode().Perm()); err != nil {
+	if err := safewrite.Replace(path, []byte(content), info.Mode().Perm()); err != nil {
 		return "", fmt.Errorf("failed to save %s: %w", path, err)
 	}
 	return backup, nil
@@ -377,14 +384,16 @@ func mergedBytes(old []byte, r *MergeResult) string {
 	return r.Content
 }
 
-// SaveMerged saves a merge result over path, like SaveVerified.
-func SaveMerged(path string, r *MergeResult) (*SaveReport, error) {
+// SaveMerged saves a merge result over path, like SaveVerified. If this session
+// already saved path, and the file is still as that save left it, the backup
+// from then is kept rather than replaced, so it still holds the original. The
+// caller records the save.
+func (t *Tracker) SaveMerged(path string, r *MergeResult) (*SaveReport, error) {
 	old, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	want := mergedBytes(old, r)
-	return saveChecked(path, old, want)
+	return saveChecked(path, old, mergedBytes(old, r), t.sessionBackup(path))
 }
 
 // SaveReport describes a finished save and what checking it found.
@@ -410,13 +419,13 @@ func SaveVerified(path, content string) (*SaveReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	return saveChecked(path, old, withTrailingNewline(old, content))
+	return saveChecked(path, old, withTrailingNewline(old, content), "")
 }
 
-// saveChecked writes content over path, keeping old as the backup, then checks
-// the result by reading it back.
-func saveChecked(path string, old []byte, content string) (*SaveReport, error) {
-	backup, err := writeWithBackup(path, old, content)
+// saveChecked writes content over path, keeping old as the backup (or keep, as
+// writeWithBackup does), then checks the result by reading it back.
+func saveChecked(path string, old []byte, content, keep string) (*SaveReport, error) {
+	backup, err := writeWithBackup(path, old, content, keep)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +446,7 @@ func saveChecked(path string, old []byte, content string) (*SaveReport, error) {
 
 	if kept, err := os.ReadFile(backup); err != nil {
 		report.Issues = append(report.Issues, fmt.Sprintf("the backup could not be read back: %v", err))
-	} else if !bytes.Equal(kept, old) {
+	} else if keep == "" && !bytes.Equal(kept, old) {
 		report.Issues = append(report.Issues, "the backup doesn't match the previous version")
 	}
 

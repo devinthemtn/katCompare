@@ -32,6 +32,12 @@ type App struct {
 	differ      *differ.Differ
 	merger      *merge.Merger
 
+	// mu guards the comparison: everything from here to identical, which a load
+	// replaces. Frontend calls can overlap, so every exported method that uses
+	// it takes mu: a read lock to look, the write lock to load or to write
+	// files. Unexported methods expect the caller to hold it.
+	mu sync.RWMutex
+
 	leftPath  string
 	rightPath string
 	leftFile  *file.FileInfo
@@ -250,6 +256,8 @@ func (a *App) GetInitialGit() []string {
 // LoadComparison loads left/right paths (files or directories) and returns
 // the merged file list (common files + files unique to either side).
 func (a *App) LoadComparison(leftPath, rightPath string) (*ComparisonResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.mergetool != nil {
 		return nil, errMergetool
 	}
@@ -304,6 +312,8 @@ func (a *App) ListGitRefs() ([]GitRefOption, error) {
 // LoadGitComparison loads a diff between two git refs, or a ref and the
 // working tree when rightRef is empty.
 func (a *App) LoadGitComparison(leftRef, rightRef string) (*ComparisonResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.applyConfig()
 	if a.mergetool != nil {
 		return a.showGitFiles(a.mergetool.Dir(), "ours", "", a.mergetool.Files()), nil
@@ -479,6 +489,8 @@ func sourceString(s file.FileSource) string {
 // ---- Diffing ----
 
 func (a *App) GetDiff(relPath string) (*DiffResult, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	opened, err := a.openFile(relPath)
 	if err != nil {
 		return nil, err
@@ -645,6 +657,8 @@ func sbsTypeString(t differ.SideBySideRowType) string {
 // previous version as "<file>.orig". The target must be a real file (not a
 // git ref).
 func (a *App) SaveMerge(req MergeSaveRequest) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	comp, ok := a.allFiles[req.RelPath]
 	if !ok || comp.Source != file.SourceBoth {
 		return "", fmt.Errorf("cannot merge: file must exist on both sides")
@@ -686,7 +700,7 @@ func (a *App) SaveMerge(req MergeSaveRequest) (string, error) {
 		result = a.merger.ApplyToRight(diff, selection)
 	}
 
-	report, err := merge.SaveMerged(targetPath, result)
+	report, err := a.merges.SaveMerged(targetPath, result)
 	if err != nil {
 		return "", err
 	}
@@ -698,6 +712,8 @@ func (a *App) SaveMerge(req MergeSaveRequest) (string, error) {
 // CheckTargetOnDisk compares one side's file with what this comparison loaded
 // and returns "unchanged", "changed" or "missing".
 func (a *App) CheckTargetOnDisk(relPath, target string) (string, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	comp, ok := a.allFiles[relPath]
 	if !ok || comp.Source != file.SourceBoth {
 		return "", fmt.Errorf("%s isn't on both sides", relPath)
@@ -865,6 +881,8 @@ func displayLines(lines []string) []string {
 
 // GetConflicts parses the conflict markers in a conflicted working-tree file.
 func (a *App) GetConflicts(relPath string) (*ConflictsDTO, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if _, err := a.conflictFile(relPath); err != nil {
 		return nil, err
 	}
@@ -902,6 +920,8 @@ func (a *App) GetConflicts(relPath string) (*ConflictsDTO, error) {
 // MarkResolved, and no conflicts left, it also stages the file (git add). The
 // file list should be reloaded afterwards.
 func (a *App) SaveConflicts(req ConflictSaveRequest) (*ConflictSaveResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	path, err := a.conflictFile(req.RelPath)
 	if err != nil {
 		return nil, err
@@ -967,6 +987,8 @@ func (a *App) SaveConflicts(req ConflictSaveRequest) (*ConflictSaveResult, error
 // ResolveWholeFile settles a whole-file conflict with one side ("ours" or
 // "theirs"), deleting the file if that side did, and stages the result.
 func (a *App) ResolveWholeFile(relPath, side string) (*ConflictSaveResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if _, err := a.conflictFile(relPath); err != nil {
 		return nil, err
 	}
@@ -1002,6 +1024,8 @@ func (a *App) setFinish(res *ConflictSaveResult) {
 // directory. target is "to-left" or "to-right". Not available in git mode,
 // since the compared roots there are synthetic.
 func (a *App) CopyFiles(relPaths []string, target string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.gitMode {
 		return "", fmt.Errorf("copy is not available when comparing against git")
 	}
@@ -1033,16 +1057,7 @@ func (a *App) CopyFiles(relPaths []string, target string) (string, error) {
 			continue
 		}
 
-		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
-			errCount++
-			errs = append(errs, fmt.Sprintf("%s: %v", relPath, err))
-			continue
-		}
-		text, err := srcFile.Text()
-		if err == nil {
-			err = os.WriteFile(dstPath, []byte(text), 0644)
-		}
-		if err != nil {
+		if err := srcFile.CopyTo(dstPath); err != nil {
 			errCount++
 			errs = append(errs, fmt.Sprintf("%s: %v", relPath, err))
 			continue
@@ -1202,6 +1217,8 @@ func startDetached(cmd *exec.Cmd) error {
 // OpenInEditor opens one side ("left" | "right") of relPath in the user's
 // editor, at line when > 0.
 func (a *App) OpenInEditor(relPath, side string, line int) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	comp, ok := a.allFiles[relPath]
 	if !ok {
 		return fmt.Errorf("file not found: %s", relPath)
@@ -1221,6 +1238,8 @@ func (a *App) OpenInEditor(relPath, side string, line int) error {
 // OpenInDiffTool shows relPath in the external diff tool. In files mode the
 // files are passed directly, so they don't need to be in a git repository.
 func (a *App) OpenInDiffTool(relPath string) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.mergetool != nil {
 		return errMergetool
 	}
@@ -1251,6 +1270,8 @@ func (a *App) OpenInDiffTool(relPath string) error {
 
 // OpenDirsInDiffTool opens both compared directories in the diff tool.
 func (a *App) OpenDirsInDiffTool() error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.gitMode || a.leftFile == nil || a.rightFile == nil || !a.leftFile.IsDir || !a.rightFile.IsDir {
 		return fmt.Errorf("only available when comparing two directories")
 	}
@@ -1265,6 +1286,8 @@ func (a *App) OpenDirsInDiffTool() error {
 // the tool has launched; when it exits a "conflict-resolved" event is sent
 // so the frontend can reload.
 func (a *App) ResolveConflict(relPath string) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if a.mergetool != nil {
 		return errMergetool
 	}

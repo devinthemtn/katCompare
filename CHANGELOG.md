@@ -32,6 +32,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - Files with mixed line endings or incomplete markers could be marked resolved
   with conflict markers still in them.
 - The `.orig` backup of a conflicted file was replaced by a second save.
+- A second merge save to the same file replaced its `.orig` backup, losing the
+  original. A save also replaced any `.orig` file already there; it now uses
+  the next free name (`file.1.orig`, ...) instead.
+- Saves write a temporary file and rename it into place, so a crash or a full
+  disk can't leave the file half-written.
+- Copying files that exist on one side replaced a file that had appeared on
+  the other side since the comparison was loaded, and dropped permissions such
+  as the executable bit.
+- GUI: overlapping requests from the page, such as a reload during a copy,
+  could see half of an old comparison and half of a new one.
 
 ## [2.0.0] - 2026-11-21
 

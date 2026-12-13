@@ -2269,8 +2269,9 @@ func (m *Model) saveMergedFile() tea.Cmd {
 	} else {
 		result = m.merger.ApplyToRight(m.currentDiff, m.changeSelection)
 	}
+	tracker := m.tracker
 	return func() tea.Msg {
-		report, err := merge.SaveMerged(targetPath, result)
+		report, err := tracker.SaveMerged(targetPath, result)
 		if err != nil {
 			return saveDoneMsg{err: fmt.Errorf("error saving merged file: %w", err)}
 		}
@@ -2378,15 +2379,7 @@ func (m *Model) executeCopyOperation() tea.Cmd {
 		copied := 0
 		var errs []string
 		for _, job := range jobs {
-			if err := os.MkdirAll(filepath.Dir(job.dst), 0755); err != nil {
-				errs = append(errs, fmt.Sprintf("%s: %v", job.rel, err))
-				continue
-			}
-			text, err := job.src.Text()
-			if err == nil {
-				err = os.WriteFile(job.dst, []byte(text), 0644)
-			}
-			if err != nil {
+			if err := job.src.CopyTo(job.dst); err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %v", job.rel, err))
 				continue
 			}
