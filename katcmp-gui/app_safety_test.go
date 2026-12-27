@@ -77,6 +77,7 @@ func TestSaveMergeTwiceKeepsTheOriginal(t *testing.T) {
 // TestOverlappingCalls makes the page's calls overlap, as they can when a load
 // is slow. Run with -race, which reports any unguarded access.
 func TestOverlappingCalls(t *testing.T) {
+	fakeTools(t, "meld") // or it opens the real diff tool, over and over
 	left, right := t.TempDir(), t.TempDir()
 	for i := range 20 {
 		writeFile(t, filepath.Join(left, fmt.Sprintf("f%d.txt", i)), "a\nleft\n")
