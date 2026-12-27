@@ -51,6 +51,12 @@ func main() {
 		service.mergetool = tool
 	} else if len(os.Args) > 1 && os.Args[1] == "--git" {
 		service.initialGit = initialGit(os.Args[2:])
+	} else if len(os.Args) > 1 && os.Args[1] == "--history" {
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "Error: --history needs one file")
+			os.Exit(1)
+		}
+		service.initialHistory = os.Args[2]
 	} else {
 		service.initialPaths = initialPaths(os.Args[1:])
 	}

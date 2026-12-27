@@ -426,6 +426,35 @@ input#left-path:focus, input#right-path:focus, input#left-ref:focus, input#right
     text-transform: uppercase;
 }
 
+/* A file's versions: the letter says what each one did, as well as the colour. */
+.version-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+
+.version-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: calc(11px * var(--font-scale));
+    font-weight: 400;
+    color: var(--text-dim);
+}
+
+.list-note {
+    padding: 6px 10px;
+    font-size: calc(11.5px * var(--font-scale));
+    color: var(--text-dim);
+    overflow-wrap: anywhere;
+}
+
+.icon-version-A { color: var(--blue); }
+.icon-version-D { color: var(--red); }
+.icon-version-R, .icon-version-C { color: var(--orange); }
+
 .icon-identical { color: var(--green); }
 .icon-different { color: var(--red); }
 .icon-left { color: var(--blue); }

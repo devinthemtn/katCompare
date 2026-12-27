@@ -131,7 +131,11 @@ func (m *Model) renderHeader() string {
 		summary += fmt.Sprintf("%d identical hidden", m.hiddenIdentical)
 	}
 	text := " katCompare"
-	if m.leftFile != nil && m.rightFile != nil {
+	if m.history != nil {
+		summary = m.historySummary()
+		room := max(4, w-lipgloss.Width(summary)-lipgloss.Width(text)-13)
+		text += "  History: " + truncatePath(sanitizeLine(m.history.Target.Path), room)
+	} else if m.leftFile != nil && m.rightFile != nil {
 		room := max(4, (w-lipgloss.Width(summary)-lipgloss.Width(text)-10)/2)
 		text += "  " + truncatePath(sanitizeLine(m.sideLabel(m.leftPath)), room) +
 			" ↔ " + truncatePath(sanitizeLine(m.sideLabel(m.rightPath)), room)

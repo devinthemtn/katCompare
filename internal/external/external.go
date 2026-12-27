@@ -331,6 +331,8 @@ type DiffRequest struct {
 	LeftRef  string
 	RightRef string // "" = working tree
 	RelPath  string
+	// OldRelPath is the file's name on the left, when it was renamed since.
+	OldRelPath string
 
 	LeftPath  string
 	RightPath string
@@ -360,7 +362,11 @@ func gitDiffToolCommand(req DiffRequest, gui bool) (*exec.Cmd, error) {
 	if req.RightRef != "" {
 		args = append(args, req.RightRef)
 	}
-	args = append(args, "--", req.RelPath)
+	args = append(args, "--")
+	if req.OldRelPath != "" && req.OldRelPath != req.RelPath {
+		args = append(args, req.OldRelPath)
+	}
+	args = append(args, req.RelPath)
 	return exec.Command("git", args...), nil
 }
 

@@ -17,6 +17,7 @@ Usage:
   katcmp-win --wait --mergetool BASE LOCAL REMOTE MERGED
                                                Windows GUI as git's merge tool
   katcmp-win --git [left_ref] [right_ref]      Windows GUI on git changes and conflicts
+  katcmp-win --history <file>                  Windows GUI on the versions of one file
   katcmp-win --tui [args]                      Windows TUI in this terminal
 
 Options:
@@ -64,6 +65,22 @@ done
 if [ ! -x "$exe" ]; then
 	echo "katcmp-win: $exe not found (re-run 'task install')" >&2
 	exit 1
+fi
+
+# win_path converts a path that may not exist any more, such as a deleted file's,
+# by converting its nearest folder that does.
+win_path() {
+	p=$1
+	rest=
+	while [ ! -e "$p" ]; do
+		rest="\\$(basename -- "$p")$rest"
+		p=$(dirname -- "$p")
+	done
+	printf '%s%s\n' "$(wslpath -aw "$p")" "$rest"
+}
+
+if [ "$1" = --history ] && [ $# = 2 ]; then
+	set -- --history "$(win_path "$2")"
 fi
 
 refs=0

@@ -26,16 +26,24 @@ type FileInfo struct {
 	Content  string
 	Children []*FileInfo
 
-	onDisk bool // the text stays on disk until Text asks for it
-	empty  bool // an empty file with no name marking it as text isn't listed
-	binary bool // found to be binary when loaded, so it isn't listed
-	failed bool // couldn't be read; removed from the tree when loading finishes
+	lazy   func() (string, error) // fetches the text each time it's asked for
+	onDisk bool                   // the text stays on disk until Text asks for it
+	empty  bool                   // an empty file with no name marking it as text isn't listed
+	binary bool                   // found to be binary when loaded, so it isn't listed
+	failed bool                   // couldn't be read; removed from the tree when loading finishes
 }
 
 // Text returns the file's text, reading it from disk if that's where it is. It
 // isn't kept, so a folder's files don't all stay in memory: hold on to what's
 // returned for as long as it's on screen.
 func (fi *FileInfo) Text() (string, error) {
+	if fi.lazy != nil {
+		text, err := fi.lazy()
+		if err == nil && !fi.hasTextName() && strings.IndexByte(text[:min(len(text), sniffSize)], 0) >= 0 {
+			return "", ErrBinary
+		}
+		return text, err
+	}
 	if !fi.onDisk {
 		return fi.Content, nil
 	}
@@ -52,6 +60,15 @@ func (fi *FileInfo) Text() (string, error) {
 		return "", err
 	}
 	return content.String(), nil
+}
+
+// ErrBinary means a file made by NewLazy turned out not to be text.
+var ErrBinary = errors.New("it's binary, so there are no lines to show")
+
+// NewLazy returns a file whose text comes from read, such as an old version from
+// git, so that a long list of them costs nothing until one is opened.
+func NewLazy(path, name string, read func() (string, error)) *FileInfo {
+	return &FileInfo{Path: path, Name: name, lazy: read}
 }
 
 // ErrDestinationExists means a copy found a file already at its destination.

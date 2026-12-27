@@ -12,6 +12,7 @@ katCompare is a fast, color-coded diff and merge tool written in Go that is clea
 
 - 🎨 **Diffs you can read at a glance** — blue for additions, red for deletions, with old/new line numbers and live `equal / +added / -deleted` counts
 - 🌱 **Git-aware** — diff any ref against another ref, or against your working tree, without leaving the app
+- 🕘 **File history** — step through every commit that changed a file, across renames, or compare any old version with your working copy
 - 📁 **Whole-directory comparison** — recursively finds every text file on both sides and flags identical (✓), different (✗), and one-side-only files
 - 🔀 **Cherry-pick merging** — choose individual lines or whole blocks of changes to apply and save them over the target file (the previous version is kept as `<file>.orig`)
 - ⚔️ **Built-in git conflict resolver** — step through each `<<<<<<<` conflict with the changed words highlighted, take ours, theirs or both, or write the result yourself, then mark the file resolved (`git add`) and go straight to the next. Also works as `git mergetool`
@@ -62,6 +63,7 @@ task build-gui         # Linux: needs GTK/WebKit -dev packages (see below)
 ./katcmp-gui/bin/katcmp-gui
 ./katcmp-gui/bin/katcmp-gui old.yaml new.yaml   # pre-fill both paths and compare right away
 ./katcmp-gui/bin/katcmp-gui --git               # HEAD vs the working tree, with any conflicts
+./katcmp-gui/bin/katcmp-gui --history main.go   # every change to one file
 ```
 
 Pick the **Files / Directories** tab to compare two paths (type them, use the native file/folder picker, or pass them on the command line), or the **Git** tab to compare refs — leave the right ref blank to compare against the working tree.
@@ -86,6 +88,7 @@ The desktop app lives in [`katcmp-gui/`](katcmp-gui/). It imports the same diff/
 
 - Compare two files or two directories (recursive, text-file-aware); the file list shows common files and files unique to either side, with identical/different indicators
 - **Git mode**: diff a ref against another ref, or a ref against the working tree
+- **History** (`H`): the commits that changed the selected file. See [File history](#file-history)
 - **Unified** and **side-by-side** diff views, color-coded like the TUI (blue = added, red = deleted)
 - **Merge view**: tick which insertions/deletions to apply (per line, or ▾ for a whole block), then save over the target file; the old version is kept as `<file>.orig`. A side that is a git revision can't be a target
 - **Conflicts view**: opens automatically for a conflicted file in git mode. Each conflict is a card showing Ours and Theirs; pick **Ours / Theirs / Both**, or **Edit…** to write the result, then **Save & mark resolved** (`git add`). The next conflicted file opens by itself, and after the last one the git command that finishes the merge is shown. For a file that one side deleted, or a binary file, choose a side for the whole file. Choices are kept while you look at other files. Keys: `]`/`[` move, `o`/`t`/`b`/`B` choose, `c` edit, `v` common ancestors, `u` undo
@@ -206,6 +209,9 @@ go build -o katcmp     # or: task deps && task build
 # Compare two refs against each other
 ./katcmp --git HEAD~3 HEAD
 
+# Look through every change to one file
+./katcmp --history main.go
+
 # Show comprehensive help
 ./katcmp --help
 ```
@@ -249,6 +255,7 @@ The bottom line shows the keys that work right now, and `?` lists them all.
 - **Enter**, **Tab** or **Ctrl+D**: Focus the diff, on its first change
 - **/**: Filter by name (Enter keeps the filter, Esc clears it)
 - **m**: Merge the selected file
+- **H**: Show the selected file's history
 - **c**: Copy files that exist on only one side
 - **r**: Reload from disk
 - **x**: Swap left and right
@@ -270,6 +277,7 @@ The bottom line shows the keys that work right now, and `?` lists them all.
 - **e** / **E**: Edit the right / left file at the cursor line
 - **D**: Open the file pair in your external diff tool
 - **R**: Resolve a git merge conflict with `git mergetool`
+- **H**: Show this file's history
 - **r**, **x**, **c**: Reload, swap, copy, as in the file list
 
 #### Merge
@@ -305,6 +313,14 @@ Conflicted files are listed first. Ours and theirs are labelled with what they a
 - **R**: Resolve in your external merge tool instead
 - **Esc**: Back to the diff
 
+#### History (`H` on a file in a git repository)
+See [File history](#file-history).
+
+- **v**: Switch between what each version changed and how it differs from the working copy
+- **n** / **p**: Next / previous version
+- **/**: Filter by subject, author, date or hash
+- **Esc**: From the list, back to the comparison you came from
+
 #### Copy (Directories Only)
 - **↑/↓** or **j/k**: Move through the files on only one side
 - **Space/Enter**: Tick a file
@@ -323,6 +339,18 @@ Shown when you start `katcmp` with no paths, or press **o**. Paths are suggested
 - **F2**, **Ctrl+G** or the **Git** button: Compare git branches and commits (Zellij, for one, keeps Ctrl+G for itself)
 - **F1**: Help (`?` and `q` are ordinary characters in a path)
 - **Ctrl+C**: Quit
+
+## File history
+
+Press `H` (GUI: **History**) on a file in a git repository, or start with `--history <file>`. The file list becomes the commits that changed that file, newest first and following renames, with any uncommitted changes on top. **M**, **A**, **D**, **R** and **C** mark versions that modified, added, deleted or renamed it, or copied it from another file.
+
+Each version shows what it changed. `v` (GUI: **vs working copy**) compares it with the file as it is now instead. The diff views, filter and external diff tool work as usual, but nothing can be merged, copied or swapped. `Esc` goes back.
+
+- When comparing two refs, the history is the right ref's, or the left's if the right never had the file.
+- For two files or folders, it's the right file's history, or the left's if the right isn't in a repository.
+- The latest 1,000 versions are listed.
+- As in `git log --follow`, a change made only while resolving a merge isn't listed.
+- Binary files have no history view.
 
 ## Config file
 
@@ -584,6 +612,7 @@ examples/       # Sample files for testing
 | `e`/`E` | ✅ | ✅ | ❌ | ❌ | Edit right/left file in your editor |
 | `D` | ✅ | ✅ | ❌ | ❌ | Open in external diff tool |
 | `R` | ✅ | ✅ | ❌ | ❌ | Resolve git conflict with mergetool |
+| `H` | ✅ | ✅ | ❌ | ❌ | Show the file's history (`v` there switches what versions are compared with) |
 | `t` | ❌ | ❌ | ✅ | ✅ | Switch merge target / copy direction |
 | `a/n` | ❌ | ❌ | ✅ | ✅ | Tick all / none |
 | `Space` | ❌ | ❌ | ✅ | ✅ | Tick the current change/file |

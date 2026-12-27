@@ -58,13 +58,26 @@ func (m *Model) browseKeys() string {
 		}
 		return renderKeys(w, append(keys, key{"Esc", "back"}, help)...)
 	case ViewModeDiff:
+		if m.history != nil {
+			return renderKeys(w, key{"j/k", "line"}, key{"]/[", "change"}, key{"n/p", "version"}, key{"v", m.historyToggleLabel()}, key{"s", "view"},
+				key{"Tab", "versions"}, key{"D", "diff tool"}, key{"h/l", "scroll"}, key{"r", "reload"}, help)
+		}
 		return renderKeys(w, key{"j/k", "line"}, key{"]/[", "change"}, key{"n/p", "file"}, key{"s", "view"}, key{"m", "merge"},
-			key{"Tab", "files"}, key{"e", "edit"}, key{"D", "diff tool"}, key{"h/l", "scroll"}, key{"r", "reload"}, help)
+			key{"Tab", "files"}, key{"e", "edit"}, key{"D", "diff tool"}, key{"H", "history"}, key{"h/l", "scroll"}, key{"r", "reload"}, help)
 	}
 	if m.filterTyping {
 		return renderKeys(w, key{"Type", "to filter"}, key{"↑↓", "move"}, key{"Enter", "keep filter"}, key{"Esc", "clear"}, help)
 	}
-	keys := []key{{"j/k", "move"}, {"Enter", "open diff"}, {"m", "merge"}, {"/", "filter"}}
+	if m.history != nil {
+		keys := []key{{"j/k", "move"}, {"Enter", "open diff"}, {"v", m.historyToggleLabel()}, {"/", "filter"}}
+		if m.filterQuery != "" {
+			keys = append(keys, key{"Esc", "clear filter"})
+		} else if m.back != nil {
+			keys = append(keys, key{"Esc", "back"})
+		}
+		return renderKeys(w, append(keys, key{"r", "reload"}, key{"q", "quit"}, help)...)
+	}
+	keys := []key{{"j/k", "move"}, {"Enter", "open diff"}, {"m", "merge"}, {"H", "history"}, {"/", "filter"}}
 	if m.filterQuery != "" {
 		keys = append(keys, key{"Esc", "clear filter"})
 	}
@@ -92,10 +105,13 @@ func (m *Model) comparisonKeys() []key {
 
 func (m *Model) filesPaneTitle() string {
 	title := "Files"
+	if m.history != nil {
+		title = "Versions"
+	}
 	files := m.getSortedFiles()
 	for i, f := range files {
 		if f == m.selectedFile {
-			title = fmt.Sprintf("Files %d/%d", i+1, len(files))
+			title += fmt.Sprintf(" %d/%d", i+1, len(files))
 			break
 		}
 	}
@@ -121,6 +137,9 @@ func (m *Model) renderFileRows(width int) []string {
 	files := m.getSortedFiles()
 	if len(files) == 0 {
 		if m.filterQuery != "" {
+			if m.history != nil {
+				return append(rows, helpStyle.Render(" No versions match"))
+			}
 			return append(rows, helpStyle.Render(" No files match"))
 		}
 		if m.hiddenIdentical > 0 {
@@ -185,6 +204,9 @@ func fileSizes(comp *file.FileComparison) string {
 // renderFileRow draws "▶ ✗ name   size  badge", dropping the size and then the
 // long form of the badge as space runs out.
 func (m *Model) renderFileRow(relPath string, width int, selected bool) string {
+	if m.history != nil {
+		return m.renderVersionRow(relPath, width, selected)
+	}
 	icon, style, short, full := m.fileBadge(relPath)
 	right := short
 	if width >= 44 {
@@ -278,7 +300,7 @@ func (m *Model) renderDiffPane(w int) (string, []string) {
 	if m.diffErr != nil && m.diffFile == m.selectedFile {
 		return name, []string{
 			errorStyle.Render(truncate(" Couldn't read this file: "+sanitizeLine(m.diffErr.Error()), w)),
-			helpStyle.Render(" It may have changed since it was loaded. Press r to reload."),
+			helpStyle.Render(readErrorHint(m.diffErr)),
 		}
 	}
 	if m.currentDiff == nil || m.diffFile != m.selectedFile {
@@ -634,6 +656,7 @@ func (m *Model) helpLines() []string {
 const helpText = `Getting started
   katcmp left right      Compare two files or folders
   katcmp --git           Compare HEAD with the working tree
+  katcmp --history file  Look through the versions of one file
   katcmp                 Choose paths on the open screen
 
   The file list and the diff sit side by side at 100 columns or wider.
@@ -645,6 +668,7 @@ File list
   Enter, Tab or Ctrl+D   Open the diff, on its first change
   /                      Filter by name (Enter keeps it, Esc clears it)
   m                      Merge the selected file
+  H                      Show the selected file's history (see below)
   c                      Copy files that exist on only one side
   r                      Reload from disk
   x                      Swap left and right
@@ -665,6 +689,7 @@ Diff
   e / E                  Edit the right / left file at this line
   D                      Open the file pair in your diff tool
   R                      Resolve a git conflict in your merge tool
+  H                      Show this file's history
   r / x / c              Reload / swap / copy
 
 Merge
@@ -709,6 +734,19 @@ Conflicts (m on a git conflict)
 
   Choices are kept for each file until you save or quit. In a rebase, ours is the
   branch being rebased onto and theirs is your own commit.
+
+History (H on a file in a git repository)
+  The list holds the commits that changed the file, newest first, following
+  renames: M modified, A added, D deleted, R renamed, C copied from
+  another file. Uncommitted changes come first. It's for looking only: merge, copy and swap aren't available.
+
+  v                      Switch between what each version changed and how it
+                         differs from the working copy
+  n / p                  Next/previous version
+  /                      Filter by subject, author, date or hash
+  D                      Open this version in your diff tool
+  e                      Edit the working copy, when it's on the right
+  Esc                    From the list, go back to where you were
 
 Copy (folders only)
   Space or Enter         Tick a file

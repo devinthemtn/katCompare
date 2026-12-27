@@ -5,6 +5,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- History of a single file: the commits that changed it, following renames, with
+  each one's diff, or its differences from the working copy. Open it with `H`
+  (GUI **History**) on a file in a git repository, or with `--history <file>`.
+
 ## [2.1.1] - 2026-12-13
 
 ### Security

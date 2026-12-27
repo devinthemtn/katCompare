@@ -167,6 +167,12 @@ type Model struct {
 	mergetool *gitload.Mergetool
 	merged    bool // saved with no conflicts left
 
+	// A file's history: allFiles holds its versions, by commit
+	history       *gitload.History // nil when comparing anything else
+	back          *Model           // the comparison to go back to, or nil
+	historyEdited bool             // a file was edited, so going back has to reload
+	historyLoad   *historyLoad     // the load in progress, or nil
+
 	// Git ref picker (ViewModeGitSelect)
 	gitRefs      []git.RefOption
 	gitSelInput  [2]string // left, right; right "" means the working tree
@@ -437,7 +443,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKeyPress(msg)
 
 	case externalDoneMsg:
-		m.handleExternalDone(msg)
+		return m, m.handleExternalDone(msg)
+
+	case historyReadyMsg:
+		m.handleHistoryReady(msg)
 		return m, nil
 
 	case previewMsg:
@@ -538,6 +547,9 @@ func (m *Model) View() string {
 func (m *Model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.markArmed = m.markArmed && msg.String() == "A"
 	m.quitArmed = m.quitArmed && msg.String() == "q"
+	if m.historyLoad != nil {
+		return m, m.handleLoadingKeys(msg)
+	}
 	switch m.viewMode {
 	case ViewModeOpen:
 		return m.handleOpenKeys(msg)
@@ -779,7 +791,9 @@ func (m *Model) selectionChanged() tea.Cmd {
 	if comp.RightFile != nil {
 		size += comp.RightFile.Size
 	}
-	if _, cached := m.diffCache[m.selectedFile]; cached || size < previewNoDelayBytes {
+	// A version's size isn't known, and reading it starts git, so holding j down
+	// mustn't wait for each one.
+	if _, cached := m.diffCache[m.selectedFile]; cached || (size < previewNoDelayBytes && m.history == nil) {
 		m.ensureDiffLoaded()
 		return nil
 	}
@@ -901,14 +915,22 @@ func (m *Model) handleFilesKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "/":
 		m.filterQuery, m.filterTyping = "", true
 	case "esc":
+		if m.history != nil && m.filterQuery == "" {
+			m.closeHistory()
+			return m, nil
+		}
 		m.clearFilter()
 		return m, m.selectionChanged()
+	case "H":
+		return m, m.openSelectedHistory()
+	case "v":
+		m.toggleHistoryBase()
 	case "o":
 		m.openPaths()
 	case "ctrl+g", "f2": // F2 because Zellij, for one, keeps Ctrl+G for itself
 		m.openGitSelect()
 	case "r":
-		m.reload()
+		return m, m.reload()
 	case "x":
 		m.swapSides()
 	case "c":
@@ -937,15 +959,22 @@ func (m *Model) clearFilter() {
 }
 
 // reload re-reads the comparison at the user's request.
-func (m *Model) reload() {
+func (m *Model) reload() tea.Cmd {
+	if m.history != nil {
+		return m.reloadHistory("Reloaded from disk")
+	}
 	m.reloadComparison()
 	if m.errorMsg == "" {
 		m.statusMsg = "Reloaded from disk"
 	}
+	return nil
 }
 
 // swapSides swaps left and right, keeping the selected file.
 func (m *Model) swapSides() {
+	if m.refuseInHistory() {
+		return
+	}
 	if m.gitMode {
 		if m.rightRef == "" {
 			m.errorMsg = "Can't swap: the working tree can only be on the right"
@@ -1036,6 +1065,9 @@ func (m *Model) switchDiffView() {
 
 // enterMergeView opens the merge view or the conflict resolver for the file.
 func (m *Model) enterMergeView() {
+	if m.refuseInHistory() {
+		return
+	}
 	if m.gitMode && m.conflicts[m.selectedFile] {
 		m.openConflictView()
 		return
@@ -1147,8 +1179,7 @@ func (m *Model) handleDiffKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "r":
-		m.reload()
-		return m, nil
+		return m, m.reload()
 
 	case "x":
 		m.swapSides()
@@ -1181,6 +1212,12 @@ func (m *Model) handleDiffKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "R":
 		return m, m.resolveConflict()
+
+	case "H":
+		return m, m.openSelectedHistory()
+
+	case "v":
+		m.toggleHistoryBase()
 	}
 
 	return m, nil
@@ -1238,6 +1275,9 @@ func (m *Model) pruneMergeBackups() {
 // refreshStatuses works out each file's merge status.
 func (m *Model) refreshStatuses() {
 	m.statuses = make(map[string]*merge.Record)
+	if m.history != nil {
+		return // a save is no part of what a version is
+	}
 	for relPath, comp := range m.allFiles {
 		if rec := m.tracker.StatusOf(m.editablePathOf(comp, "left"), m.editablePathOf(comp, "right")); rec != nil {
 			m.statuses[relPath] = rec
@@ -1367,7 +1407,13 @@ func (m *Model) openInDiffTool() tea.Cmd {
 		return nil
 	}
 	req := external.DiffRequest{}
-	if m.gitMode {
+	if m.history != nil {
+		var err error
+		if req, err = m.historyDiffRequest(); err != nil {
+			m.errorMsg = err.Error()
+			return nil
+		}
+	} else if m.gitMode {
 		req.GitRoot = m.gitRoot
 		req.LeftRef = m.leftRef
 		req.RightRef = m.rightRef
@@ -1407,7 +1453,7 @@ func (m *Model) resolveConflict() tea.Cmd {
 
 // handleExternalDone reports a tool's result and reloads, since the tool may
 // have changed files on disk.
-func (m *Model) handleExternalDone(msg externalDoneMsg) {
+func (m *Model) handleExternalDone(msg externalDoneMsg) tea.Cmd {
 	errText := ""
 	if msg.err != nil {
 		var exitErr *exec.ExitError
@@ -1418,9 +1464,13 @@ func (m *Model) handleExternalDone(msg externalDoneMsg) {
 	}
 	if msg.kind == "conflict" {
 		m.finishConflictEdit(errText)
-		return
+		return nil
 	}
-	if msg.kind != "diff" {
+	var cmd tea.Cmd
+	if msg.kind != "diff" && m.history != nil {
+		m.historyEdited = true
+		cmd = m.reloadHistory("")
+	} else if msg.kind != "diff" {
 		m.reloadComparison()
 		if m.viewMode == ViewModeConflict {
 			m.afterExternalInConflictView()
@@ -1432,6 +1482,7 @@ func (m *Model) handleExternalDone(msg externalDoneMsg) {
 	case errText != "":
 		m.errorMsg = fmt.Sprintf("External %s tool failed: %s", msg.kind, errText)
 	}
+	return cmd
 }
 
 // reloadComparison re-reads the compared files from disk (or git), keeping
@@ -1441,7 +1492,10 @@ func (m *Model) reloadComparison() {
 	cursor, scroll, hScroll := m.cursor, m.scrollOffset, m.hScrollOffset
 
 	m.applyConfig()
-	if m.gitMode {
+	if m.history != nil {
+		// Its versions are read by reloadHistory, in the background.
+		m.showHistory(m.history.Against(m.history.AgainstWorking))
+	} else if m.gitMode {
 		if err := m.LoadGitComparison(m.leftRef, m.rightRef); err != nil {
 			m.errorMsg = err.Error()
 			m.viewMode = ViewModeFileSelect
@@ -1592,8 +1646,7 @@ func (m *Model) handleMergeKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.saveMergedFile()
 
 	case "r":
-		m.reload()
-		return m, nil
+		return m, m.reload()
 
 	case "?", "f1":
 		m.openHelp()
@@ -1703,6 +1756,7 @@ func (m *Model) loadRightPath() {
 
 func (m *Model) updateCommonFiles() {
 	if m.leftFile != nil && m.rightFile != nil {
+		m.leaveHistory()
 		m.gitMode = false
 		m.conflicts, m.conflictInfo = nil, nil
 		m.diffCache, m.diffOrder = nil, nil
@@ -1722,6 +1776,11 @@ func (m *Model) updateCommonFiles() {
 // but when both roots are single files (not directories) that key collapses
 // to "." - in that case show the actual filename(s) instead.
 func (m *Model) displayNameForFile(relPath string) string {
+	if m.history != nil {
+		if r, ok := m.history.Row(relPath); ok {
+			return r.Title()
+		}
+	}
 	if relPath != "." {
 		return relPath
 	}
@@ -1754,6 +1813,10 @@ func (m *Model) getSortedFiles() []string {
 		return m.sorted
 	}
 	query := strings.ToLower(m.filterQuery)
+	if m.history != nil {
+		m.sorted, m.sortedFor = m.historyKeys(query), key
+		return m.sorted
+	}
 	files := make([]string, 0, len(m.allFiles))
 	for relPath := range m.allFiles {
 		if query == "" || strings.Contains(strings.ToLower(m.displayNameForFile(relPath)), query) {
@@ -1845,6 +1908,7 @@ func (m *Model) LoadGitComparison(leftRef, rightRef string) error {
 
 // showGitFiles replaces the comparison with files from git.
 func (m *Model) showGitFiles(root, leftRef, rightRef string, files gitload.Files) {
+	m.leaveHistory()
 	rightLabel := rightRef
 	if rightLabel == "" {
 		rightLabel = "working tree"
@@ -2321,6 +2385,9 @@ func (m *Model) canCopy(relPath string) bool {
 
 // enterCopyMode opens the copy view, facing a direction that has files to copy.
 func (m *Model) enterCopyMode() {
+	if m.refuseInHistory() {
+		return
+	}
 	if m.gitMode {
 		m.errorMsg = "Copy isn't available when comparing against git"
 		return

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -51,6 +52,10 @@ type App struct {
 	conflicts map[string]gitload.Conflict
 	operation git.Operation // what the conflicts are from
 
+	// The history of one file, when that's showing: allFiles holds its versions,
+	// by commit. Otherwise nil.
+	history *gitload.History
+
 	// Running as git's merge tool, for one file.
 	mergetool *gitload.Mergetool
 	merged    atomic.Bool // saved with no conflicts left
@@ -64,6 +69,11 @@ type App struct {
 	diffOpts      differ.Options
 	hideIdentical bool
 
+	// Stops the history being loaded, if there is one. A history reads git before
+	// taking mu, as that can be slow, so a newer load has to call it off.
+	loadMu     sync.Mutex
+	cancelLoad context.CancelFunc
+
 	// Files read recently, oldest first. Frontend calls can overlap, so access
 	// goes through openMu.
 	openMu    sync.Mutex
@@ -75,6 +85,8 @@ type App struct {
 	// Paths passed on the command line, pre-filled into the UI on startup.
 	initialPaths []string
 	initialGit   []string // left and right refs, when started with --git
+
+	initialHistory string // the file, when started with --history
 }
 
 func NewApp(initialPaths []string) *App {
@@ -106,6 +118,24 @@ type FileEntry struct {
 	Conflicted  bool   `json:"conflicted"`
 
 	MergeStatus *MergeStatusDTO `json:"mergeStatus,omitempty"`
+	Version     *VersionDTO     `json:"version,omitempty"` // set in a file's history
+}
+
+// VersionDTO is one version of a file. Uncommitted changes have no hash.
+type VersionDTO struct {
+	Hash    string `json:"hash"` // shortened
+	Author  string `json:"author"`
+	Date    string `json:"date"`
+	Subject string `json:"subject"`
+	Status  string `json:"status"`  // "M", "A", "D", "R" or "C"
+	OldPath string `json:"oldPath"` // the name it was renamed or copied from
+}
+
+// HistoryDTO says which file's versions a comparison lists.
+type HistoryDTO struct {
+	Path           string `json:"path"`
+	AgainstWorking bool   `json:"againstWorking"`
+	More           bool   `json:"more"` // older versions aren't listed
 }
 
 // MergeStatusDTO describes the last save of a file this session, for as long
@@ -131,6 +161,7 @@ type ComparisonResult struct {
 	Conflicts int          `json:"conflicts"` // conflicted files left
 	Operation OperationDTO `json:"operation"`
 	Mergetool bool         `json:"mergetool"` // running as git's merge tool
+	History   *HistoryDTO  `json:"history,omitempty"`
 }
 
 // OperationDTO is the git operation that left conflicts, if there is one.
@@ -256,6 +287,7 @@ func (a *App) GetInitialGit() []string {
 // LoadComparison loads left/right paths (files or directories) and returns
 // the merged file list (common files + files unique to either side).
 func (a *App) LoadComparison(leftPath, rightPath string) (*ComparisonResult, error) {
+	a.startLoad()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.mergetool != nil {
@@ -276,6 +308,7 @@ func (a *App) LoadComparison(leftPath, rightPath string) (*ComparisonResult, err
 	}
 
 	a.gitMode = false
+	a.history = nil
 	a.conflicts = nil
 	a.leftPath = leftPath
 	a.rightPath = rightPath
@@ -312,6 +345,7 @@ func (a *App) ListGitRefs() ([]GitRefOption, error) {
 // LoadGitComparison loads a diff between two git refs, or a ref and the
 // working tree when rightRef is empty.
 func (a *App) LoadGitComparison(leftRef, rightRef string) (*ComparisonResult, error) {
+	a.startLoad()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.applyConfig()
@@ -360,6 +394,7 @@ func (a *App) showGitFiles(root, leftRef, rightRef string, files gitload.Files) 
 		rightLabel = "working tree"
 	}
 	a.gitMode = true
+	a.history = nil
 	a.gitRoot = root
 	a.leftRef = leftRef
 	a.rightRef = rightRef
@@ -375,6 +410,120 @@ func (a *App) showGitFiles(root, leftRef, rightRef string, files gitload.Files) 
 	a.allFiles = files.All
 
 	return a.buildComparisonResult()
+}
+
+// GetInitialHistory returns the file given with --history, or "".
+func (a *App) GetInitialHistory() string { return a.initialHistory }
+
+var errHistory = errors.New("not available in a file's history")
+
+// startLoad calls off a history still being loaded, as something newer was asked
+// for, and returns a context that the next load ends.
+func (a *App) startLoad() context.Context {
+	a.loadMu.Lock()
+	defer a.loadMu.Unlock()
+	if a.cancelLoad != nil {
+		a.cancelLoad()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancelLoad = cancel
+	return ctx
+}
+
+// CancelHistory stops loading a history. The comparison stays as it was.
+func (a *App) CancelHistory() { a.startLoad() }
+
+// HistoryTarget says where the history of a file in the comparison comes from,
+// to pass to LoadHistory.
+func (a *App) HistoryTarget(relPath string) (gitload.HistoryTarget, error) {
+	ctx := a.startLoad()
+	target, paths, err := a.historySource(relPath)
+	if err != nil {
+		return target, err
+	}
+	if target.Root == "" {
+		return gitload.TargetForFiles(ctx, paths...)
+	}
+	target = gitload.TargetForRefs(ctx, target.Root, target.Path, target.Ref, relPath)
+	return target, ctx.Err()
+}
+
+// historySource returns what HistoryTarget works from: the files on disk, or for a
+// git comparison its root, with the left ref in Path and the right in Ref.
+func (a *App) historySource(relPath string) (target gitload.HistoryTarget, paths []string, err error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.mergetool != nil {
+		return target, nil, errMergetool
+	}
+	if a.history != nil {
+		return target, nil, fmt.Errorf("this is already a file's history")
+	}
+	comp, ok := a.allFiles[relPath]
+	if !ok {
+		return target, nil, fmt.Errorf("file not found: %s", relPath)
+	}
+	if a.gitMode {
+		return gitload.HistoryTarget{Root: a.gitRoot, Path: a.leftRef, Ref: a.rightRef}, nil, nil
+	}
+	for _, side := range []string{"right", "left"} {
+		if path := a.editablePath(comp, side); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return target, paths, nil
+}
+
+// LoadHistory lists the versions of one file. A target with no root is a file on
+// disk, as from the command line. If it fails, the comparison stays as it was.
+func (a *App) LoadHistory(target gitload.HistoryTarget, againstWorking bool) (*ComparisonResult, error) {
+	if a.mergetool != nil {
+		return nil, errMergetool
+	}
+	ctx := a.startLoad()
+	if target.Root == "" {
+		var err error
+		if target, err = gitload.TargetForFiles(ctx, target.Path); err != nil {
+			return nil, err
+		}
+	}
+	h, err := gitload.LoadHistory(ctx, target, againstWorking)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	a.applyConfig()
+	// Only the working copy is a file to open, and it's always on the right.
+	a.showGitFiles(target.Root, "HEAD", "", gitload.Files{})
+	a.operation = git.Operation{}
+	a.history = h
+	a.allFiles = h.All
+	return a.buildHistoryResult(), nil
+}
+
+// buildHistoryResult lists the versions, newest first. It doesn't look for
+// identical ones, which would mean reading them all.
+func (a *App) buildHistoryResult() *ComparisonResult {
+	h := a.history
+	entries := make([]FileEntry, len(h.Rows))
+	for i, r := range h.Rows {
+		entries[i] = FileEntry{
+			RelPath:     r.Key,
+			DisplayName: r.Title(),
+			Source:      sourceString(h.All[r.Key].Source),
+			Version: &VersionDTO{Hash: r.Short, Author: r.Author, Date: r.Date, Subject: r.Subject,
+				Status: string(rune(r.Status)), OldPath: r.OldPath},
+		}
+	}
+	return &ComparisonResult{
+		LeftLabel: a.leftPath, RightLabel: a.rightPath, GitMode: true, Files: entries,
+		History: &HistoryDTO{Path: h.Target.Path, AgainstWorking: h.AgainstWorking, More: h.More},
+	}
 }
 
 // applyConfig reads the config file's settings for the next comparison.
@@ -453,6 +602,11 @@ func (a *App) conflicted(relPath string) bool {
 // files directly, both are keyed by "." and we should show their actual
 // filenames instead of a meaningless ".".
 func (a *App) displayNameForFile(relPath string) string {
+	if a.history != nil {
+		if r, ok := a.history.Row(relPath); ok {
+			return r.Title()
+		}
+	}
 	if relPath != "." {
 		return relPath
 	}
@@ -508,7 +662,7 @@ func (a *App) GetDiff(relPath string) (*DiffResult, error) {
 		Equal:       equal,
 		Inserted:    inserted,
 		Deleted:     deleted,
-		CanMerge:    comp.Source == file.SourceBoth && !a.conflicts[relPath].Whole,
+		CanMerge:    a.history == nil && comp.Source == file.SourceBoth && !a.conflicts[relPath].Whole,
 
 		LeftEditable:  a.editablePath(comp, "left") != "",
 		RightEditable: a.editablePath(comp, "right") != "",
@@ -564,16 +718,22 @@ func (a *App) openFile(relPath string) (*openedFile, error) {
 	}
 	left, right, leftLabel, rightLabel := "", "", "<file not found>", "<file not found>"
 	var err error
+	unreadable := func(err error) error {
+		if a.history != nil {
+			return fmt.Errorf("can't show %s: %w", a.displayNameForFile(relPath), err)
+		}
+		return fmt.Errorf("couldn't read %s, which may have changed since it was loaded. Compare again to refresh: %w", relPath, err)
+	}
 	if comp.LeftFile != nil {
 		leftLabel = comp.LeftFile.Path
 		if left, err = comp.LeftFile.Text(); err != nil {
-			return nil, fmt.Errorf("couldn't read %s, which may have changed since it was loaded. Compare again to refresh: %w", relPath, err)
+			return nil, unreadable(err)
 		}
 	}
 	if comp.RightFile != nil {
 		rightLabel = comp.RightFile.Path
 		if right, err = comp.RightFile.Text(); err != nil {
-			return nil, fmt.Errorf("couldn't read %s, which may have changed since it was loaded. Compare again to refresh: %w", relPath, err)
+			return nil, unreadable(err)
 		}
 	}
 	opened := &openedFile{
@@ -659,6 +819,9 @@ func sbsTypeString(t differ.SideBySideRowType) string {
 func (a *App) SaveMerge(req MergeSaveRequest) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.history != nil {
+		return "", errHistory
+	}
 	comp, ok := a.allFiles[req.RelPath]
 	if !ok || comp.Source != file.SourceBoth {
 		return "", fmt.Errorf("cannot merge: file must exist on both sides")
@@ -757,6 +920,9 @@ func issueSuffix(report *merge.SaveReport) string {
 
 // mergeStatusFor returns the status of a comparison's saved sides, or nil.
 func (a *App) mergeStatusFor(comp *file.FileComparison) *MergeStatusDTO {
+	if a.history != nil {
+		return nil
+	}
 	rec := a.merges.StatusOf(a.editablePath(comp, "left"), a.editablePath(comp, "right"))
 	if rec == nil {
 		return nil
@@ -1248,7 +1414,13 @@ func (a *App) OpenInDiffTool(relPath string) error {
 		return fmt.Errorf("file not found: %s", relPath)
 	}
 	req := external.DiffRequest{}
-	if a.gitMode {
+	if a.history != nil {
+		left, right, oldPath, newPath, err := a.history.Refs(relPath)
+		if err != nil {
+			return err
+		}
+		req = external.DiffRequest{GitRoot: a.gitRoot, LeftRef: left, RightRef: right, OldRelPath: oldPath, RelPath: newPath}
+	} else if a.gitMode {
 		req.GitRoot = a.gitRoot
 		req.LeftRef = a.leftRef
 		req.RightRef = a.rightRef

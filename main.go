@@ -56,6 +56,15 @@ func main() {
 			os.Exit(1)
 		}
 		model.ShowFileList()
+	} else if len(args) >= 1 && args[0] == "--history" {
+		err := fmt.Errorf("--history needs one file")
+		if len(args) == 2 {
+			err = model.OpenHistory(args[1])
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	} else if len(args) >= 1 && args[0] == "--mergetool" {
 		tool, err := gitload.NewMergetool(args[1:])
 		if err == nil {
@@ -108,6 +117,7 @@ func showUsage() {
 Usage:
   %s [left_path] [right_path]
   %s --git [left_ref] [right_ref]
+  %s --history <file>
   %s --mergetool BASE LOCAL REMOTE MERGED
   %s --version
 
@@ -124,6 +134,10 @@ Git Mode:
   --git <ref>               Compare <ref> against working tree
   --git <ref1> <ref2>       Compare two git refs
 
+History:
+  --history <file>          Look through the versions of one file in a git
+                            repository, following renames
+
 Merge Tool:
   --mergetool               Resolve one file for git mergetool. Exits 0 if it was
                             saved with no conflicts left. To set it up:
@@ -139,6 +153,7 @@ Examples:
   %s --git                     # HEAD vs working tree
   %s --git HEAD~1              # Previous commit vs working tree
   %s --git HEAD~3 HEAD         # Three commits ago vs current HEAD
+  %s --history main.go         # Every change to main.go
 
 WSL:
   katcmp-win runs the Windows build from WSL; see katcmp-win --help. Use
@@ -151,6 +166,7 @@ Getting around (press ? in the app for every key):
   ]/[              Next/previous change
   s                Switch view (Unified / Side-by-Side)
   m                Merge (on a git conflict: resolve it)
+  H                Show the selected file's history
   /                Filter the file list by name
   c                Copy files that exist on only one side
   r / x            Reload / swap left and right
@@ -167,5 +183,5 @@ Colors:
   Red background:   Deleted lines (-)
   Gray text:        Unchanged lines
 
-`, ui.Version, os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0])
+`, ui.Version, os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0], os.Args[0])
 }

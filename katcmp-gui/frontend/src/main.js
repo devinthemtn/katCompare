@@ -7,6 +7,10 @@ import {
     GetSideBySide,
     GetInitialPaths,
     GetInitialGit,
+    GetInitialHistory,
+    HistoryTarget,
+    LoadHistory,
+    CancelHistory,
     SaveMerge,
     CheckTargetOnDisk,
     CopyFiles,
@@ -77,8 +81,15 @@ const state = {
     justSavedRelPath: null, // file whose next load keeps its target and starts with nothing checked
     copyTarget: 'to-right', // 'to-right' | 'to-left'
     copySelection: new Set(),
-    lastLoad: null, // { git: bool, left, right } — to reload after external changes
-    shown: null, // { git, left, right } of the comparison currently displayed
+    // To reload after external changes: { git: bool, left, right }, or
+    // { history: HistoryTarget, againstWorking } for one file's versions.
+    lastLoad: null,
+    shown: null, // the same, for the comparison currently displayed
+    // { lastLoad, relPath, diffView, picks } to go back to from a file's history
+    beforeHistory: null,
+    loadingHistory: false,
+    restorePicks: null, // beforeHistory.picks, while going back
+    diffError: '', // why the selected file couldn't be shown
     toolInfo: null, // ToolInfo from the backend
 };
 
@@ -180,7 +191,9 @@ function applyLayout() {
 
     const shown = state.shown;
     if (shown) {
-        const text = shown.git
+        const text = shown.history
+            ? `history: ${state.comparison?.history?.path ?? shown.history.path}`
+            : shown.git
             ? `git: ${shown.left || 'HEAD'} ↔ ${shown.right || 'working tree'}`
             : `${shown.left} ↔ ${shown.right}`;
         el('paths-slim-label').textContent = text;
@@ -550,6 +563,7 @@ async function afterUserCompare() {
 // runComparison shows a comparison's result. byUser is false for a reload, such
 // as after saving a merge, which mustn't collapse a bar someone just opened.
 async function runComparison(promise, byUser) {
+    dropHistoryLoad();
     setStatus('Comparing…');
     try {
         const result = await promise;
@@ -565,6 +579,7 @@ async function runComparison(promise, byUser) {
         setStatus(goErrorMessage(err), 'error');
     }
     updateComparePending();
+    return !state.compareFailed;
 }
 
 function loadPaths(left, right, byUser = false) {
@@ -583,9 +598,121 @@ function loadGit(leftRef, rightRef, byUser = false) {
 async function reloadComparison(statusAfter) {
     const last = state.lastLoad;
     if (!last) return;
-    if (last.git) await loadGit(last.left, last.right);
+    if (last.history) await loadHistory(last.history, last.againstWorking);
+    else if (last.git) await loadGit(last.left, last.right);
     else await loadPaths(last.left, last.right);
     if (statusAfter && !statusbarEl.classList.contains('error')) setStatus(statusAfter, 'success');
+}
+
+// historyLoad reports a history's loading, until done or cancelled with Esc. It
+// returns null if there's none to show, leaving what's on screen.
+let historyLoadSeq = 0;
+let historyCancelled = false;
+
+async function historyLoad(load) {
+    const seq = ++historyLoadSeq;
+    historyCancelled = false;
+    state.loadingHistory = true;
+    setStatus('Loading history… Esc cancels');
+    try {
+        const result = await load(() => seq === historyLoadSeq && !historyCancelled);
+        return seq === historyLoadSeq ? result : null;
+    } catch (err) {
+        // When it's been called off, the status is about something newer.
+        if (seq === historyLoadSeq) {
+            if (historyCancelled) setStatus('Cancelled.');
+            else setStatus(goErrorMessage(err), 'error');
+        }
+        return null;
+    } finally {
+        if (seq === historyLoadSeq) state.loadingHistory = false;
+        updateComparePending();
+    }
+}
+
+// dropHistoryLoad forgets a history being loaded, as something else was asked for.
+function dropHistoryLoad() {
+    historyLoadSeq++;
+    state.loadingHistory = false;
+}
+
+// cancelHistoryLoad only asks: if the backend had just finished, it has moved to
+// the history, so the page has to show it too.
+function cancelHistoryLoad() {
+    historyCancelled = true;
+    CancelHistory().catch(() => {});
+}
+
+function showHistory(target, againstWorking, result) {
+    state.lastLoad = { history: target, againstWorking };
+    state.shown = { ...state.lastLoad };
+    state.compareFailed = false;
+    applyComparisonResult(result);
+    setStatus(`Loaded ${result.files.length} version(s) of ${result.history.path}.`);
+    updateComparePending();
+}
+
+// loadHistory lists one file's versions. If it can't, what's showing stays.
+async function loadHistory(target, againstWorking) {
+    const result = await historyLoad(() => LoadHistory(target, againstWorking));
+    if (result) showHistory(target, againstWorking, result);
+    return !!result;
+}
+
+// openHistory shows the selected file's versions, to go back from with closeHistory.
+async function openHistory() {
+    const relPath = state.selectedRelPath;
+    if (!relPath || !state.shown || state.comparison?.history || state.comparison?.mergetool) return;
+    let target;
+    const result = await historyLoad(async (wanted) => {
+        target = await HistoryTarget(relPath);
+        if (!wanted()) throw new Error('cancelled');
+        return LoadHistory(target, false);
+    });
+    if (!result) return;
+    const before = { lastLoad: { ...state.shown }, relPath, diffView: state.diffView, picks: null };
+    if (state.mergeTouched && state.diff?.relPath === relPath) {
+        const { mergeSelection, mergeTarget } = state;
+        before.picks = { relPath, lines: JSON.stringify(state.diff.lines), mergeSelection, mergeTarget };
+    }
+    showHistory(target, false, result);
+    state.beforeHistory = before;
+    renderContentHeader();
+}
+
+async function closeHistory() {
+    const before = state.beforeHistory;
+    if (!state.comparison?.history || !before) return;
+    const { lastLoad, selectedRelPath, diffView } = state;
+    state.selectedRelPath = before.relPath;
+    state.restorePicks = before.picks;
+    // Keep a switch between unified and side-by-side, but return to a merge.
+    if (before.diffView === 'merge') state.diffView = 'merge';
+    const { git, left, right } = before.lastLoad;
+    if (await (git ? loadGit(left, right) : loadPaths(left, right))) return;
+    // For example, the files don't differ any more. The history is still showing.
+    state.restorePicks = null;
+    if (state.comparison?.history) Object.assign(state, { lastLoad, selectedRelPath, diffView });
+}
+
+// restorePicks brings back the merge ticks from before a history, unless the diff
+// has changed since and they'd be for other lines.
+function restorePicks(diff) {
+    const picks = state.restorePicks;
+    state.restorePicks = null;
+    if (!picks || picks.relPath !== diff.relPath) return;
+    if (picks.lines !== JSON.stringify(diff.lines)) {
+        setStatus(`${diff.displayName} changed, so its merge ticks were reset.`, 'warning');
+        return;
+    }
+    state.mergeSelection = picks.mergeSelection;
+    state.mergeTarget = picks.mergeTarget;
+    state.mergeTouched = true;
+}
+
+function setHistoryBase(againstWorking) {
+    const shown = state.shown;
+    if (shown?.history && shown.againstWorking !== againstWorking) loadHistory(shown.history, againstWorking);
 }
 
 el('compare-btn').addEventListener('click', () => {
@@ -619,15 +746,18 @@ function applyComparisonResult(result) {
     state.comparison = result;
     state.filterQuery = '';
     filterInput.value = '';
+    if (!result.history) state.beforeHistory = null;
+    filterInput.placeholder = result.history ? 'Filter versions…' : 'Filter files…';
     if (result.conflicts > 0 || !result.gitMode) state.finish = null;
-    if (result.gitMode) {
+    // A history lists no conflicts, but choices made before it was opened are kept.
+    if (result.gitMode && !result.history) {
         const conflicted = new Set(result.files.filter((f) => f.conflicted).map((f) => f.relPath));
         for (const relPath of state.conflictDrafts.keys()) {
             if (!conflicted.has(relPath)) state.conflictDrafts.delete(relPath);
         }
     }
 
-    const sorted = [...result.files].sort(byConflictThenPath);
+    const sorted = result.history ? result.files : [...result.files].sort(byConflictThenPath);
     const stillExists = sorted.some((f) => f.relPath === state.selectedRelPath);
     state.selectedRelPath = stillExists ? state.selectedRelPath : sorted.length > 0 ? sorted[0].relPath : null;
 
@@ -639,6 +769,7 @@ function applyComparisonResult(result) {
         selectFile(state.selectedRelPath);
     } else {
         state.diff = null;
+        state.diffError = '';
         renderContentHeader();
         renderContentBody();
     }
@@ -698,15 +829,14 @@ function badgeFor(entry) {
 // visibleFiles returns the files the list shows, in order: those matching the
 // filter, if there is one.
 function visibleFiles() {
-    return [...(state.comparison?.files ?? [])]
-        .filter((f) => {
-            if (!state.filterQuery) return true;
-            return (
-                f.displayName.toLowerCase().includes(state.filterQuery) ||
-                f.relPath.toLowerCase().includes(state.filterQuery)
-            );
-        })
-        .sort(byConflictThenPath);
+    const files = (state.comparison?.files ?? []).filter((f) => {
+        if (!state.filterQuery) return true;
+        const texts = [f.displayName, f.relPath];
+        if (f.version) texts.push(f.version.author, f.version.date);
+        return texts.some((text) => text.toLowerCase().includes(state.filterQuery));
+    });
+    // Versions come newest first from the backend.
+    return state.comparison?.history ? files : files.sort(byConflictThenPath);
 }
 
 // stepFile selects the next (dir > 0) or previous (dir < 0) file, wrapping
@@ -717,6 +847,23 @@ function stepFile(dir) {
     const at = files.findIndex((f) => f.relPath === state.selectedRelPath);
     const next = at < 0 ? 0 : (at + dir + files.length) % files.length;
     selectFile(files[next].relPath);
+}
+
+const VERSION_STATUS = { M: 'modified', A: 'added', D: 'deleted', R: 'renamed', C: 'copied' };
+
+function versionRowHtml(f) {
+    const v = f.version;
+    const status = VERSION_STATUS[v.status] ?? v.status;
+    const meta = v.hash ? `${v.date} · ${v.hash} · ${v.author}` : 'not in a commit yet';
+    const renamed = v.oldPath ? `\n${v.status === 'C' ? 'Copied' : 'Renamed'} from ${v.oldPath}` : '';
+    return `
+        <div class="file-row version-row${f.relPath === state.selectedRelPath ? ' selected' : ''}" data-relpath="${escapeHtml(f.relPath)}" title="${escapeHtml(`${v.subject}\n${meta}${renamed}`)}">
+            <span class="icon icon-version-${escapeHtml(v.status)}" title="${escapeHtml(status)}">${escapeHtml(v.status)}</span>
+            <span class="version-text">
+                <span class="name">${escapeHtml(v.subject)}</span>
+                <span class="version-meta">${escapeHtml(meta)}</span>
+            </span>
+        </div>`;
 }
 
 function renderFileList() {
@@ -732,22 +879,26 @@ function renderFileList() {
     const files = visibleFiles();
 
     if (files.length === 0) {
-        fileListEl.innerHTML = '<div class="empty-state">No files match your filter.</div>';
+        fileListEl.innerHTML = `<div class="empty-state">No ${state.comparison.history ? 'versions' : 'files'} match your filter.</div>`;
         return;
     }
 
     const left = state.comparison.conflicts;
-    const count = left ? `<div class="conflict-count">⚠ ${left} conflicted file${left === 1 ? '' : 's'} left</div>` : '';
+    const history = state.comparison.history;
+    const more = history?.more ? '<div class="list-note">Older versions aren\'t listed.</div>' : '';
+    const count = history
+        ? `<div class="list-note" title="${escapeHtml(history.path)}">History of <b>${escapeHtml(history.path)}</b></div>`
+        : left ? `<div class="conflict-count">⚠ ${left} conflicted file${left === 1 ? '' : 's'} left</div>` : '';
     fileListEl.innerHTML = count + files
         .map(
-            (f) => `
+            (f) => f.version ? versionRowHtml(f) : `
         <div class="file-row${f.relPath === state.selectedRelPath ? ' selected' : ''}" data-relpath="${escapeHtml(f.relPath)}">
             ${iconFor(f)}
             <span class="name">${escapeHtml(f.displayName)}</span>
             ${badgeFor(f)}
         </div>`
         )
-        .join('');
+        .join('') + more;
 
     fileListEl.querySelectorAll('.file-row').forEach((row) => {
         row.addEventListener('click', () => selectFile(row.dataset.relpath));
@@ -760,8 +911,11 @@ function renderFileList() {
 
 // selectFileSeq identifies the latest file picked, so older answers are ignored.
 let selectFileSeq = 0;
+let lastSelectAt = 0;
 
 async function selectFile(relPath) {
+    const quick = Date.now() - lastSelectAt < 150;
+    lastSelectAt = Date.now();
     state.selectedRelPath = relPath;
     // Read this before the first await: the save handler clears it once its
     // reload returns, which doesn't wait for this function.
@@ -769,6 +923,11 @@ async function selectFile(relPath) {
     state.justSavedRelPath = null;
     renderFileList();
     const seq = ++selectFileSeq;
+    // Reading a version starts git, so don't read each one on the way past.
+    if (quick && state.comparison?.history) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        if (seq !== selectFileSeq) return;
+    }
 
     try {
         const diff = await GetDiff(relPath);
@@ -788,6 +947,8 @@ async function selectFile(relPath) {
         if (justSaved) state.mergeSelection = { insertions: new Set(), deletions: new Set() };
         else resetMergeSelection();
         state.mergeTouched = false;
+        restorePicks(diff);
+        state.diffError = '';
         state.conflicts = [];
         state.conflictChoices = [];
         state.conflictInfo = null;
@@ -805,7 +966,15 @@ async function selectFile(relPath) {
         renderContentHeader();
         renderContentBody();
     } catch (err) {
-        setStatus(goErrorMessage(err), 'error');
+        if (seq !== selectFileSeq) return;
+        // Don't leave another file's diff under this one's name.
+        state.diff = null;
+        state.mergeTouched = false;
+        state.restorePicks = null;
+        state.diffError = goErrorMessage(err);
+        renderContentHeader();
+        renderContentBody();
+        setStatus(state.diffError, 'error');
     }
 }
 
@@ -858,21 +1027,24 @@ function resetMergeSelection() {
     state.mergeSelection = { insertions, deletions };
 }
 
+// wireFileNav connects the header's buttons that don't need an open file.
+function wireFileNav() {
+    el('prev-file-btn')?.addEventListener('click', () => stepFile(-1));
+    el('next-file-btn')?.addEventListener('click', () => stepFile(1));
+    el('history-back-btn')?.addEventListener('click', closeHistory);
+    contentHeaderEl.querySelectorAll('#history-base .segmented-btn').forEach((btn) => {
+        btn.addEventListener('click', () => setHistoryBase(!!btn.dataset.working));
+    });
+}
+
 function renderContentHeader() {
     const diff = state.diff;
     renderMergeStatus(diff);
-    if (!diff) {
-        contentHeaderEl.innerHTML = state.comparison?.hiddenIdentical
-            ? '<div class="empty-state">Nothing differs. To list identical files, turn off hide_identical in the config file.</div>'
-            : '<div class="empty-state">Nothing loaded yet — enter two paths (or a git ref) above and press Compare.</div>';
-        return;
-    }
-
     const focus = appEl.classList.contains('focus-mode');
     let fileNav = '';
     if (appEl.classList.contains('files-collapsed')) {
         const files = visibleFiles();
-        const at = files.findIndex((f) => f.relPath === diff.relPath);
+        const at = files.findIndex((f) => f.relPath === state.selectedRelPath);
         fileNav = `
         <div class="segmented file-nav">
             <button class="segmented-btn" id="prev-file-btn" title="Previous file (p)" aria-label="Previous file">‹</button>
@@ -880,6 +1052,32 @@ function renderContentHeader() {
             <button class="segmented-btn" id="next-file-btn" title="Next file (n)" aria-label="Next file">›</button>
         </div>`;
     }
+    const history = state.comparison?.history;
+    const version = state.comparison?.files.find((f) => f.relPath === state.selectedRelPath)?.version;
+    const historyActions = history
+        ? `${state.beforeHistory ? '<button class="btn btn-ghost btn-small" id="history-back-btn" title="Back to the comparison (Esc)">← Back</button>' : ''}
+            <div class="segmented" id="history-base" title="What each version is compared with (v)">
+                <button class="segmented-btn${history.againstWorking ? '' : ' active'}" data-working="">vs previous</button>
+                <button class="segmented-btn${history.againstWorking ? ' active' : ''}" data-working="1">vs working copy</button>
+            </div>`
+        : '';
+
+    if (!diff && state.diffError) {
+        const entry = state.comparison?.files.find((f) => f.relPath === state.selectedRelPath);
+        contentHeaderEl.innerHTML = `
+            ${fileNav}
+            <div class="content-title">${escapeHtml(entry?.displayName ?? '')}</div>
+            <div class="content-actions">${historyActions}</div>`;
+        wireFileNav();
+        return;
+    }
+    if (!diff) {
+        contentHeaderEl.innerHTML = state.comparison?.hiddenIdentical
+            ? '<div class="empty-state">Nothing differs. To list identical files, turn off hide_identical in the config file.</div>'
+            : '<div class="empty-state">Nothing loaded yet — enter two paths (or a git ref) above and press Compare.</div>';
+        return;
+    }
+
     const externalActions = focus
         ? `<details class="more-menu">
                 <summary class="btn btn-ghost btn-small" title="More file actions">More ▾</summary>
@@ -897,6 +1095,7 @@ function renderContentHeader() {
         ${fileNav}
         <div class="content-title" title="${escapeHtml(diff.leftLabel)} ↔ ${escapeHtml(diff.rightLabel)}">
             ${escapeHtml(diff.displayName)}
+            ${version?.hash ? `<span class="version-meta">${escapeHtml(`${version.date} · ${version.author}`)}</span>` : ''}
             <span class="path-sub">${escapeHtml(diff.leftLabel)} ↔ ${escapeHtml(diff.rightLabel)}</span>
         </div>
         <div class="content-stats">
@@ -906,12 +1105,13 @@ function renderContentHeader() {
             ${diff.ignoring ? `<span class="stat-ignoring" title="Set in the config file. These differences are hidden, not gone">ignoring ${escapeHtml(diff.ignoring)}</span>` : ''}
         </div>
         <div class="content-actions">
+            ${historyActions}
             ${externalActions}
             <div class="segmented" id="view-toggle">
                 ${diff.conflicted ? `<button class="segmented-btn${state.diffView === 'conflicts' ? ' active' : ''}" data-view="conflicts">Conflicts</button>` : ''}
                 <button class="segmented-btn${state.diffView === 'unified' ? ' active' : ''}" data-view="unified">Unified</button>
                 <button class="segmented-btn${state.diffView === 'sidebyside' ? ' active' : ''}" data-view="sidebyside">Side-by-side</button>
-                <button class="segmented-btn${state.diffView === 'merge' ? ' active' : ''}" data-view="merge" ${diff.canMerge ? '' : 'disabled title="Only available for files that exist on both sides"'}>Merge</button>
+                ${history ? '' : `<button class="segmented-btn${state.diffView === 'merge' ? ' active' : ''}" data-view="merge" ${diff.canMerge ? '' : 'disabled title="Only available for files that exist on both sides"'}>Merge</button>`}
             </div>
             <div class="segmented" id="change-nav">
                 <button class="segmented-btn" id="prev-change-btn" title="Previous change ([)">${focus ? '↑' : '↑ Prev'}</button>
@@ -922,8 +1122,8 @@ function renderContentHeader() {
     `;
 
     el('focus-btn').addEventListener('click', toggleFocus);
-    el('prev-file-btn')?.addEventListener('click', () => stepFile(-1));
-    el('next-file-btn')?.addEventListener('click', () => stepFile(1));
+    el('history-btn')?.addEventListener('click', openHistory);
+    wireFileNav();
     el('more-edit-paths-btn')?.addEventListener('click', editPaths);
     el('more-help-btn')?.addEventListener('click', openHelpModal);
     const menu = contentHeaderEl.querySelector('.more-menu');
@@ -969,6 +1169,9 @@ function externalActionsHtml(diff) {
         if (diff.rightEditable) {
             buttons.push(`<button class="btn btn-ghost btn-small" data-open-side="right" title="Open the right file in your editor (e)">Open right</button>`);
         }
+    }
+    if (!state.comparison?.mergetool && !state.comparison?.history) {
+        buttons.push('<button class="btn btn-ghost btn-small" id="history-btn" title="Show the commits that changed this file (H)">History</button>');
     }
     if (!state.comparison?.mergetool) buttons.push(`<button class="btn btn-ghost btn-small" id="external-diff-btn" title="${info.diffToolConfigured ? 'Open this file pair in your diff tool (d)' : noDiffTool}">External diff</button>`);
     if (state.comparison?.dirs && info.canDirDiff) {
@@ -1061,7 +1264,7 @@ function lnAttrs(side, lineNum) {
 function renderContentBody() {
     const diff = state.diff;
     if (!diff) {
-        contentBodyEl.innerHTML = '';
+        contentBodyEl.innerHTML = state.diffError ? `<div class="empty-state">${escapeHtml(state.diffError)}</div>` : '';
         return;
     }
     if (state.diffView === 'unified') renderUnified(diff);
@@ -1593,7 +1796,7 @@ async function afterResolved(relPath, res) {
 
 // finishHtml is the banner shown once every conflict is resolved.
 function finishHtml() {
-    if (!state.finish) return '';
+    if (!state.finish || state.comparison?.history) return '';
     const { text, command } = state.finish;
     return `<div class="merge-status-banner safe">
             <span class="merge-status-title">${escapeHtml(text)}</span>
@@ -1997,7 +2200,7 @@ function hasUnsavedPicks() {
 
 async function quitApp() {
     if (hasUnsavedPicks()) {
-        const name = state.diff ? ` for ${state.diff.relPath}` : '';
+        const name = state.diff && !state.comparison?.history ? ` for ${state.diff.relPath}` : '';
         const answer = await Dialogs.Question({
             Title: 'Quit katCompare?',
             Message: `You have unsaved merge picks or conflict choices${name}. Quit anyway?`,
@@ -2071,6 +2274,18 @@ document.addEventListener('keydown', (e) => {
         if (btn && !btn.disabled) btn.click();
         return;
     }
+    if (e.key === 'Escape' && state.loadingHistory) {
+        cancelHistoryLoad();
+        return;
+    }
+    if (state.comparison?.history) {
+        if (e.key === 'v') setHistoryBase(!state.comparison.history.againstWorking);
+        else if (e.key === 'Escape' && state.filterQuery) {
+            filterInput.value = '';
+            state.filterQuery = '';
+            renderFileList();
+        } else if (e.key === 'Escape') closeHistory();
+    } else if (e.key === 'H') openHistory();
     if (e.key === 'f') toggleFocus();
     else if (e.key === 'l') toggleFiles();
     else if (e.key === 'P') togglePaths();
@@ -2122,11 +2337,15 @@ GetSettings()
     })
     .catch(() => {})
     // Pre-fill paths passed on the command line, and compare if both were given.
-    .then(() => Promise.all([GetInitialPaths(), IsMergetool(), GetInitialGit()]))
-    .then(([paths, mergetool, refs]) => {
+    .then(() => Promise.all([GetInitialPaths(), IsMergetool(), GetInitialGit(), GetInitialHistory()]))
+    .then(([paths, mergetool, refs, historyPath]) => {
         if (mergetool) {
             appEl.classList.add('mergetool');
             loadGit('ours', '');
+            return;
+        }
+        if (historyPath) {
+            loadHistory({ root: '', path: historyPath, ref: '' }, false).then((ok) => ok && afterUserCompare());
             return;
         }
         if (refs?.length) {

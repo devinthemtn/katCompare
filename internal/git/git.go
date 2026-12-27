@@ -14,21 +14,32 @@ import (
 // or an error if git is missing or the current directory is not inside a repo.
 func FindRoot() (string, error) {
 	out, err := proc.Command("git", "rev-parse", "--show-toplevel").Output()
-	if errors.Is(err, exec.ErrNotFound) {
-		return "", fmt.Errorf("git is not installed")
-	}
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			msg := strings.TrimSpace(string(exitErr.Stderr))
-			msg = strings.TrimPrefix(strings.SplitN(msg, "\n", 2)[0], "fatal: ")
-			if msg != "" && !strings.HasPrefix(msg, "not a git repository") {
-				return "", fmt.Errorf("git: %s", msg)
-			}
-		}
-		return "", fmt.Errorf("not inside a git repository")
+		return "", rootError(err, "not inside a git repository")
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// rootError explains why git couldn't find a repository: notInRepo, unless git
+// gave another reason, such as not trusting the folder's owner.
+func rootError(err error, notInRepo string) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return errors.New("git is not installed")
+	}
+	if msg := firstErrorLine(err); msg != "" && !strings.HasPrefix(msg, "not a git repository") {
+		return fmt.Errorf("git: %s", msg)
+	}
+	return errors.New(notInRepo)
+}
+
+// firstErrorLine is the first line a failed git command wrote to stderr, or "".
+func firstErrorLine(err error) string {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return ""
+	}
+	msg := strings.TrimSpace(string(exitErr.Stderr))
+	return strings.TrimPrefix(strings.SplitN(msg, "\n", 2)[0], "fatal: ")
 }
 
 // MarkResolved stages path (relative to root) with git add, which marks its

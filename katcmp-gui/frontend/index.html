@@ -154,6 +154,7 @@
                         <dt><span class="help-ui">● ○ ▲</span></dt><dd>Merge view: <b>Saved</b> means nothing is checked and the file matches this view, <b>Unsaved</b> says what saving would do (ticking a change makes the target match the other side, so with Apply to right, a ticked insertion is removed from the right file), and <b>Changed on disk</b> means the file changed after it was loaded (saving would replace those edits, keeping the current version as <code>.orig</code>). It's checked when you change a pick or return to the window</dd>
                         <dt><span class="help-ui">◆ merged · safe</span></dt><dd>Saved this session: the file was read back and matches the merge, its <code>.orig</code> backup is good, and no conflict markers remain. Unchecked changes don't count against it, and neither do outside edits made before the save</dd>
                         <dt><span class="help-ui">▲ merged · check</span></dt><dd>Saved, but one of those checks failed; the banner above the diff says which. The status clears if the file changes</dd>
+                        <dt><span class="help-ui">History</span></dt><dd>The commits that changed this file, newest first and following renames, for a file in a git repository. Each shows what it changed; <b>vs working copy</b> compares that version with the file as it is now. It's for looking only, so there's no merge</dd>
                         <dt>Line number</dt><dd>Click to open that file in your editor at that line</dd>
                         <dt><span class="help-ui">Filter files…</span></dt><dd>Narrow the file list by name</dd>
                         <dt><span class="help-ui">Copy…</span></dt><dd>Copy files that exist on only one side to the other</dd>
@@ -174,6 +175,8 @@
                         <dt><kbd>n</kbd> / <kbd>p</kbd></dt><dd>Next / previous file, for when the file list is collapsed</dd>
                         <dt><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd></dt><dd>Make the text larger / smaller, remembered between runs. <kbd>Ctrl</kbd>+<kbd>0</kbd> goes back to the sizes in the config file</dd>
                         <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Unified / Side-by-side / Merge / Conflicts view</dd>
+                        <dt><kbd>H</kbd></dt><dd>Show the file's history</dd>
+                        <dt><kbd>v</kbd> <kbd>Esc</kbd></dt><dd>In a history: switch what versions are compared with / go back</dd>
                         <dt><kbd>/</kbd></dt><dd>Filter the file list. <kbd>Esc</kbd> clears the filter</dd>
                         <dt><kbd>r</kbd></dt><dd>Reload the comparison from disk</dd>
                         <dt><kbd>?</kbd> / <kbd>F1</kbd></dt><dd>Show this help</dd>
