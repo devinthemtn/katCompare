@@ -5,10 +5,20 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-26
+
 ### Added
 - History of a single file: the commits that changed it, following renames, with
   each one's diff, or its differences from the working copy. Open it with `H`
   (GUI **History**) on a file in a git repository, or with `--history <file>`.
+
+### Fixed
+- GUI: a file that can't be read shows the reason, instead of leaving the
+  previous file's diff on screen.
+
+### Security
+- Vite, which builds the GUI, is updated to 8.4.6 (GHSA-p4f5-76q4-ffq7). It
+  affects only the development server, not released builds.
 
 ## [2.1.1] - 2026-12-13
 
@@ -142,7 +152,8 @@ First release: a TUI and a GUI for comparing files and folders, with external
 editor and diff tool support. Unknown file types are treated as text when
 they look like text.
 
-[Unreleased]: https://github.com/devinthemtn/katCompare/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/devinthemtn/katCompare/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/devinthemtn/katCompare/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/devinthemtn/katCompare/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/devinthemtn/katCompare/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/devinthemtn/katCompare/compare/v1.4.0...v2.0.0
