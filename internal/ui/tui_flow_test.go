@@ -1042,7 +1042,7 @@ func TestDiffCacheStaysWithinItsLimit(t *testing.T) {
 		press(t, m, "j")
 		total := 0
 		for _, c := range m.diffCache {
-			total += len(c.left) + len(c.right)
+			total += c.size()
 		}
 		if total > maxCachedBytes {
 			t.Fatalf("cache holds %d bytes, limit %d", total, maxCachedBytes)

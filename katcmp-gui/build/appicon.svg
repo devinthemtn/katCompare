@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- Source for appicon.png and windows/icon.ico. -->
+  <!-- Source for appicon.png, windows/icon.ico and ../windowicon.png (256px). -->
   <rect x="64" y="64" width="896" height="896" rx="200" ry="200" fill="#1a1b26"/>
   <g fill="none" stroke="#6d28d9" stroke-width="26" stroke-linejoin="miter">
     <!-- Cat head: round face with two pointed ears. -->

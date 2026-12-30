@@ -2,9 +2,9 @@ package merge
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"strings"
 
@@ -180,7 +180,7 @@ func (m *Merger) ApplyToRight(diff *differ.FileDiff, selection *ChangeSelection)
 	return finishMerge(&result, applied, skipped)
 }
 
-// finishMerge builds a MergeResult, without the final newline: SaveVerified
+// finishMerge builds a MergeResult, without the final newline: mergedBytes
 // gives the file the trailing newline it had.
 func finishMerge(result *strings.Builder, applied, skipped int) *MergeResult {
 	return &MergeResult{
@@ -344,27 +344,6 @@ func writeWithBackup(path string, old []byte, content, keep string) (string, err
 	return backup, nil
 }
 
-// withTrailingNewline gives content the trailing newline style of old, when
-// old had one and content doesn't.
-func withTrailingNewline(old []byte, content string) string {
-	if content == "" || strings.HasSuffix(content, "\n") {
-		return content
-	}
-	// The differ splits lines on \n, so a last line from a CRLF file arrives
-	// with its \r still on: half of a line ending, not part of the text.
-	halfCRLF := strings.HasSuffix(content, "\r")
-	if bytes.HasSuffix(old, []byte("\n")) {
-		if !halfCRLF && bytes.HasSuffix(old, []byte("\r\n")) {
-			return content + "\r\n"
-		}
-		return content + "\n"
-	}
-	if halfCRLF && !bytes.HasSuffix(old, []byte("\r")) {
-		return strings.TrimSuffix(content, "\r")
-	}
-	return content
-}
-
 // mergedBytes returns the file a merge result makes, ending the way old did. The
 // result's Content lost its final newline but may end in blank lines, so whether
 // it ends in a newline says nothing: its line count is what's reliable.
@@ -384,10 +363,15 @@ func mergedBytes(old []byte, r *MergeResult) string {
 	return r.Content
 }
 
-// SaveMerged saves a merge result over path, like SaveVerified. If this session
-// already saved path, and the file is still as that save left it, the backup
-// from then is kept rather than replaced, so it still holds the original. The
-// caller records the save.
+// SaveMerged saves a merge result over path, first copying the current file to
+// path+".orig". The file keeps its permissions and its trailing newline. It then
+// reads back the file and its backup and looks for leftover conflict markers. It
+// returns an error only when the save itself fails; anything the checks find goes
+// in Issues.
+//
+// If this session already saved path, and the file is still as that save left it,
+// the backup from then is kept rather than replaced, so it still holds the
+// original. The caller records the save.
 func (t *Tracker) SaveMerged(path string, r *MergeResult) (*SaveReport, error) {
 	old, err := os.ReadFile(path)
 	if err != nil {
@@ -403,23 +387,13 @@ type SaveReport struct {
 	Issues []string // problems found, in plain language; empty when all is well
 }
 
-// HashContent returns the hash used to tell whether a saved file has changed.
+// HashContent returns the hash used to tell whether a saved file has changed. It
+// only has to notice ordinary edits, not resist forgery, so it isn't a
+// cryptographic one: those would add about 150 KB to the TUI.
 func HashContent(content []byte) string {
-	sum := sha256.Sum256(content)
-	return hex.EncodeToString(sum[:])
-}
-
-// SaveVerified overwrites path with content, first copying the current file
-// to path+".orig". The file keeps its permissions, and its trailing newline
-// (the merge result has none) when it had one. It then reads back the file and
-// its backup and looks for leftover conflict markers. It returns an error only
-// when the save itself fails; anything the checks find goes in Issues.
-func SaveVerified(path, content string) (*SaveReport, error) {
-	old, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return saveChecked(path, old, withTrailingNewline(old, content), "")
+	h := fnv.New128a()
+	h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // saveChecked writes content over path, keeping old as the backup (or keep, as

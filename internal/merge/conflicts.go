@@ -12,7 +12,7 @@ import (
 // would have replaced someone else's edits.
 var ErrChangedOnDisk = errors.New("the file changed on disk")
 
-// SaveConflicts saves content over path and records it, as SaveVerified does,
+// SaveConflicts saves content over path and records it, as SaveMerged does,
 // but only if path still holds loaded. If content is what's there already,
 // nothing is written. The backup is the version before the first of this
 // session's saves, so that it keeps every conflict.

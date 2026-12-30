@@ -378,11 +378,12 @@ func (m *Model) renderUnifiedRows(w, height int) []string {
 }
 
 func (m *Model) renderSideBySideRows(w, height int) []string {
-	if len(m.sbsRows) == 0 {
+	sbsRows := m.sideBySideRows()
+	if len(sbsRows) == 0 {
 		return []string{helpStyle.Render(" Both files are empty")}
 	}
-	m.scrollOffset = scrollFor(m.scrollOffset, m.cursor, height, len(m.sbsRows))
-	end := min(m.scrollOffset+height, len(m.sbsRows))
+	m.scrollOffset = scrollFor(m.scrollOffset, m.cursor, height, len(sbsRows))
+	end := min(m.scrollOffset+height, len(sbsRows))
 
 	leftWidth := (w - 1) / 2
 	rightWidth := w - 1 - leftWidth
@@ -395,7 +396,7 @@ func (m *Model) renderSideBySideRows(w, height int) []string {
 
 	var rows []string
 	for i := m.scrollOffset; i < end; i++ {
-		row := m.sbsRows[i]
+		row := sbsRows[i]
 		lc := scrollRight(sanitizeLine(row.LeftContent), m.hScrollOffset)
 		rc := scrollRight(sanitizeLine(row.RightContent), m.hScrollOffset)
 		left := fitCell(fmt.Sprintf("%s%s %s", m.cursorMark(i), lineNum(row.LeftLineNum), lc), leftWidth)

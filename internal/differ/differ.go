@@ -1,11 +1,6 @@
 package differ
 
-import (
-	"bufio"
-	"fmt"
-	"io"
-	"strings"
-)
+import "strings"
 
 // DiffType represents the type of difference
 type DiffType int
@@ -205,21 +200,6 @@ func NewWithOptions(opts Options) *Differ {
 	return &Differ{opts: opts}
 }
 
-// CompareFiles compares two files and returns a structured diff
-func (d *Differ) CompareFiles(leftPath, rightPath string, leftContent, rightContent io.Reader) (*FileDiff, error) {
-	leftLines, err := readLines(leftContent)
-	if err != nil {
-		return nil, fmt.Errorf("error reading left file: %w", err)
-	}
-
-	rightLines, err := readLines(rightContent)
-	if err != nil {
-		return nil, fmt.Errorf("error reading right file: %w", err)
-	}
-
-	return d.compareLines(leftPath, rightPath, leftLines, rightLines), nil
-}
-
 // CompareStrings compares two strings and returns a structured diff
 func (d *Differ) CompareStrings(leftPath, rightPath, leftContent, rightContent string) *FileDiff {
 	leftLines := strings.Split(leftContent, "\n")
@@ -338,22 +318,6 @@ func (d *Differ) keys(lines []string) []string {
 		keys[i] = d.opts.key(line)
 	}
 	return keys
-}
-
-// readLines reads all lines from a reader
-func readLines(r io.Reader) ([]string, error) {
-	var lines []string
-	scanner := bufio.NewScanner(r)
-
-	for scanner.Scan() {
-		lines = append(lines, scanner.Text())
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
-	return lines, nil
 }
 
 // GetStats returns statistics about the diff

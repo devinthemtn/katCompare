@@ -5,6 +5,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- TUI: large diffs take less memory. Side-by-side rows are built only when that
+  view is used, and the limit on recently viewed diffs counts all they hold.
+- GUI: large diffs put fewer nodes in the page, and the window icon takes less
+  memory on Linux.
+- The Linux amd64 TUI release is statically linked, so it no longer depends on
+  the system's glibc version.
+
 ## [2.2.0] - 2026-12-26
 
 ### Added

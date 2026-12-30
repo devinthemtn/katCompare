@@ -127,7 +127,7 @@ func TestSavesNeverReplaceAnExistingOrig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	report, err := SaveVerified(path, "new")
+	report, err := saveText(path, "new")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1341,12 +1341,25 @@ function jumpToChange(dir) {
     setStatus(`Change ${idx + 1} of ${starts.length}`);
 }
 
+// compact drops the indentation between a row template's tags. Each gap would
+// otherwise become a text node, which adds up over a large file's rows. It works
+// on the template's own text, never on the file's lines put into it.
+function compact(strings, ...values) {
+    let trimmed = compact.cache.get(strings);
+    if (!trimmed) {
+        trimmed = strings.map((s) => s.replace(/(^|>)\s*\n\s*(?=<|$)/g, '$1'));
+        compact.cache.set(strings, trimmed);
+    }
+    return String.raw({ raw: trimmed }, ...values);
+}
+compact.cache = new WeakMap();
+
 function renderUnified(diff) {
     contentBodyEl.innerHTML = diff.lines
         .map((line, i) => {
             const leftNum = line.leftLineNum > 0 ? line.leftLineNum : '';
             const rightNum = line.rightLineNum > 0 ? line.rightLineNum : '';
-            return `<div class="diff-line ${line.type}${hunkStart(diff.lines, i)}">
+            return compact`<div class="diff-line ${line.type}${hunkStart(diff.lines, i)}">
                 <span class="ln"${lnAttrs('left', line.leftLineNum)}>${leftNum}</span>
                 <span class="ln ln-right"${lnAttrs('right', line.rightLineNum)}>${rightNum}</span>
                 <span class="marker">${markerFor(line.type)}</span>
@@ -1360,7 +1373,7 @@ function sbsCell(content, lineNum, cls, side) {
     if (cls === 'empty') {
         return `<div class="sbs-cell empty"></div>`;
     }
-    return `<div class="sbs-cell ${cls}">
+    return compact`<div class="sbs-cell ${cls}">
         <div class="sbs-cell-inner">
             <span class="ln"${lnAttrs(side, lineNum)}>${lineNum > 0 ? lineNum : ''}</span>
             <span class="content">${escapeHtml(content)}</span>
@@ -1403,7 +1416,7 @@ function renderSideBySide(diff) {
                     leftCls = '';
                     rightCls = '';
             }
-            return `<div class="sbs-row${hunkStart(diff.sideBySide, i)}">
+            return compact`<div class="sbs-row${hunkStart(diff.sideBySide, i)}">
                 ${sbsCell(row.leftContent, row.leftLineNum, leftCls, 'left')}
                 ${sbsCell(row.rightContent, row.rightLineNum, rightCls, 'right')}
             </div>`;
@@ -1908,7 +1921,7 @@ function renderMerge(diff) {
     const lineRows = diff.lines
         .map((line, i) => {
             if (line.type === 'equal') {
-                return `<div class="merge-line equal">
+                return compact`<div class="merge-line equal">
                     <span class="checkbox-cell"></span>
                     <span class="ln"></span>
                     <span class="marker"></span>
@@ -1922,7 +1935,7 @@ function renderMerge(diff) {
             const blockBtn = start
                 ? `<button class="block-toggle" data-block="${i}" title="Toggle this whole block of changes">▾</button>`
                 : '';
-            return `<div class="merge-line ${line.type} ${selected ? 'selected' : 'unselected'}${start}">
+            return compact`<div class="merge-line ${line.type} ${selected ? 'selected' : 'unselected'}${start}">
                 <span class="checkbox-cell">${blockBtn}<input type="checkbox" data-index="${i}" ${selected ? 'checked' : ''}/></span>
                 <span class="ln">${lineNum > 0 ? lineNum : ''}</span>
                 <span class="marker">${markerFor(line.type)}</span>

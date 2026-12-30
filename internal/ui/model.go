@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unsafe"
 
 	"katcompare/internal/config"
 	"katcompare/internal/conflict"
@@ -85,7 +86,7 @@ type Model struct {
 	diffGen       int         // counts comparison loads; older background results are dropped
 	previewSeq    int         // identifies the latest delayed diff load
 	currentDiff   *differ.FileDiff
-	sbsRows       []differ.SideBySideRow // precomputed side-by-side rows (cached from currentDiff)
+	sbsRows       []differ.SideBySideRow // currentDiff side by side; nil until needed, so use sideBySideRows
 	scrollOffset  int
 	hScrollOffset int // horizontal scroll for side-by-side view
 	cursor        int
@@ -221,7 +222,6 @@ const (
 type cachedDiff struct {
 	left, right string
 	diff        *differ.FileDiff
-	rows        []differ.SideBySideRow
 	err         error
 	stamp       string // which version of the files this is
 }
@@ -238,7 +238,17 @@ func diffStamp(comp *file.FileComparison) string {
 	return left + "|" + right
 }
 
-// maxCachedBytes limits the text held in the diff cache, on top of the open file.
+// size is roughly how much memory the diff holds: the text of both sides, and the
+// lines that point into it, which outweigh the text when lines are short.
+func (c *cachedDiff) size() int {
+	n := len(c.left) + len(c.right)
+	if c.diff != nil {
+		n += cap(c.diff.Lines) * int(unsafe.Sizeof(differ.DiffLine{}))
+	}
+	return n
+}
+
+// maxCachedBytes limits the memory held by the diff cache, on top of the open file.
 var maxCachedBytes = 64 << 20
 
 // cacheDiff keeps a diff, dropping the oldest ones past the limit.
@@ -252,13 +262,13 @@ func (m *Model) cacheDiff(relPath string, cached *cachedDiff) {
 	m.diffCache[relPath] = cached
 	total := 0
 	for _, c := range m.diffCache {
-		total += len(c.left) + len(c.right)
+		total += c.size()
 	}
 	for total > maxCachedBytes && len(m.diffOrder) > 0 {
 		oldest := m.diffOrder[0]
 		m.diffOrder = m.diffOrder[1:]
 		if c := m.diffCache[oldest]; c != nil {
-			total -= len(c.left) + len(c.right)
+			total -= c.size()
 			delete(m.diffCache, oldest)
 		}
 	}
@@ -1036,12 +1046,13 @@ func (m *Model) switchDiffView() {
 		m.diffViewMode = DiffViewSideBySide
 	} else {
 		m.diffViewMode = DiffViewUnified
+		m.sbsRows = nil
 	}
 	m.hScrollOffset = 0
 
 	target := -1
 	if line > 0 && m.diffViewMode == DiffViewSideBySide {
-		for i, r := range m.sbsRows {
+		for i, r := range m.sideBySideRows() {
 			if r.RightLineNum == line {
 				target = i
 				break
@@ -1340,7 +1351,7 @@ func (m *Model) refreshTargetDisk() {
 func (m *Model) cursorLineFor(side string) int {
 	var nums []int
 	if m.diffViewMode == DiffViewSideBySide {
-		for _, r := range m.sbsRows {
+		for _, r := range m.sideBySideRows() {
 			if side == "left" {
 				nums = append(nums, r.LeftLineNum)
 			} else {
@@ -1966,7 +1977,6 @@ func computeDiff(d *differ.Differ, comp *file.FileComparison) *cachedDiff {
 		}
 	}
 	cached.diff = d.CompareStrings(leftPath, rightPath, cached.left, cached.right)
-	cached.rows = differ.BuildSideBySideRows(cached.diff.Lines)
 	return cached
 }
 
@@ -2016,7 +2026,7 @@ func (m *Model) loadDiff() {
 		return
 	}
 	m.currentDiff = cached.diff
-	m.sbsRows = cached.rows
+	m.sbsRows = nil
 	m.hScrollOffset = 0
 	m.moveToFirstChange()
 }
@@ -2041,7 +2051,19 @@ func max(a, b int) int {
 	return b
 }
 
-// usesSideBySideRows reports whether the cursor indexes sbsRows (the
+// sideBySideRows returns the current diff's side-by-side rows, building them the
+// first time. Most diffs are only seen unified, and the rows of a large one take
+// nearly as much memory as its lines.
+func (m *Model) sideBySideRows() []differ.SideBySideRow {
+	if m.currentDiff == nil {
+		m.sbsRows = nil
+	} else if m.sbsRows == nil {
+		m.sbsRows = differ.BuildSideBySideRows(m.currentDiff.Lines)
+	}
+	return m.sbsRows
+}
+
+// usesSideBySideRows reports whether the cursor indexes sideBySideRows (the
 // side-by-side diff) rather than the unified lines (also used by merge).
 func (m *Model) usesSideBySideRows() bool {
 	return m.diffViewMode == DiffViewSideBySide && m.viewMode != ViewModeMerge
@@ -2050,7 +2072,7 @@ func (m *Model) usesSideBySideRows() bool {
 // isChangeRow reports whether row i of the current diff view is a change.
 func (m *Model) isChangeRow(i int) bool {
 	if m.usesSideBySideRows() {
-		return m.sbsRows[i].Type != differ.SBSEqual
+		return m.sideBySideRows()[i].Type != differ.SBSEqual
 	}
 	return m.currentDiff.Lines[i].Type != differ.DiffEqual
 }
@@ -2085,7 +2107,7 @@ func (m *Model) jumpToChange(dir int) {
 
 func (m *Model) maxDiffLines() int {
 	if m.usesSideBySideRows() {
-		return len(m.sbsRows)
+		return len(m.sideBySideRows())
 	}
 	if m.currentDiff == nil {
 		return 0

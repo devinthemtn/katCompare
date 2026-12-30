@@ -245,7 +245,13 @@ func TestMergeSymmetry(t *testing.T) {
 	}
 }
 
-// ---- ToggleBlock / SaveVerified ---------------------------------------------
+// ---- ToggleBlock / SaveMerged -----------------------------------------------
+
+// saveText saves content over path as a merge result, with a new session's tracker.
+func saveText(path, content string) (*SaveReport, error) {
+	content = strings.TrimSuffix(content, "\n")
+	return NewTracker().SaveMerged(path, &MergeResult{Content: content, Lines: strings.Count(content, "\n") + 1})
+}
 
 func TestToggleBlock(t *testing.T) {
 	// One block (delete b, insert X, Y) between equal lines.
@@ -278,13 +284,13 @@ func TestToggleBlock(t *testing.T) {
 	}
 }
 
-func TestSaveVerifiedKeepsBackupModeAndNewline(t *testing.T) {
+func TestSaveMergedKeepsBackupModeAndNewline(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/f.txt"
 	if err := os.WriteFile(path, []byte("old\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
-	report, err := SaveVerified(path, "new")
+	report, err := saveText(path, "new")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,19 +309,19 @@ func TestSaveVerifiedKeepsBackupModeAndNewline(t *testing.T) {
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0640 {
 		t.Errorf("mode = %v, want 0640", info.Mode().Perm())
 	}
-	if _, err := SaveVerified(dir+"/missing", "x"); err == nil {
+	if _, err := saveText(dir+"/missing", "x"); err == nil {
 		t.Error("expected error for a missing file")
 	}
 }
 
-func TestSaveVerified(t *testing.T) {
+func TestSaveMerged(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/f.txt"
 	if err := os.WriteFile(path, []byte("old\r\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	report, err := SaveVerified(path, "new")
+	report, err := saveText(path, "new")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +339,7 @@ func TestSaveVerified(t *testing.T) {
 		t.Errorf("backup = %q", orig)
 	}
 
-	report, err = SaveVerified(path, "a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> x\n")
+	report, err = saveText(path, "a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> x\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +347,7 @@ func TestSaveVerified(t *testing.T) {
 		t.Errorf("leftover markers: issues = %v", report.Issues)
 	}
 
-	if _, err := SaveVerified(dir+"/missing", "x"); err == nil {
+	if _, err := saveText(dir+"/missing", "x"); err == nil {
 		t.Error("expected error for a missing file")
 	}
 }
@@ -411,7 +417,7 @@ func TestTracker(t *testing.T) {
 		t.Error("status before any save")
 	}
 
-	report, err := SaveVerified(path, "new")
+	report, err := saveText(path, "new")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +446,7 @@ func TestTracker(t *testing.T) {
 	if err := os.WriteFile(other, []byte("old\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	report, err = SaveVerified(other, "<<<<<<< HEAD\n")
+	report, err = saveText(other, "<<<<<<< HEAD\n")
 	if err != nil {
 		t.Fatal(err)
 	}

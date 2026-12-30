@@ -131,7 +131,7 @@ tasks:
     deps: [build-gui-windows]
     cmds:
       - mkdir -p {{.BUILD_DIR}}
-      - GOOS=linux GOARCH=amd64 go build {{.RELEASE_FLAGS}} -o {{.BUILD_DIR}}/{{.BINARY_NAME}}-linux-amd64 {{.MAIN_FILE}}
+      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build {{.RELEASE_FLAGS}} -o {{.BUILD_DIR}}/{{.BINARY_NAME}}-linux-amd64 {{.MAIN_FILE}}
       - GOOS=darwin GOARCH=amd64 go build {{.RELEASE_FLAGS}} -o {{.BUILD_DIR}}/{{.BINARY_NAME}}-darwin-amd64 {{.MAIN_FILE}}
       - GOOS=darwin GOARCH=arm64 go build {{.RELEASE_FLAGS}} -o {{.BUILD_DIR}}/{{.BINARY_NAME}}-darwin-arm64 {{.MAIN_FILE}}
       - GOOS=windows GOARCH=amd64 go build {{.RELEASE_FLAGS}} -o {{.WIN_TUI}} {{.MAIN_FILE}}

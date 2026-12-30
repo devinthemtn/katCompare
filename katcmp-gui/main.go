@@ -20,9 +20,10 @@ import (
 var assets embed.FS
 
 // icon is the application/window icon on Linux (Windows uses the icon
-// embedded from build/windows/icon.ico).
+// embedded from build/windows/icon.ico). It's build/appicon.png at 256px: GTK
+// keeps it decoded while the app runs, which takes 4 MB at full size.
 //
-//go:embed build/appicon.png
+//go:embed windowicon.png
 var icon []byte
 
 // version is set at build time with -ldflags "-X main.version=v1.2.3".

@@ -36,8 +36,10 @@ func TestJumpToChange(t *testing.T) {
 	}
 
 	// Side-by-side uses its own rows: the delete+insert pair is one row.
+	if m.sbsRows != nil {
+		t.Error("the unified view built side-by-side rows")
+	}
 	m.diffViewMode = DiffViewSideBySide
-	m.sbsRows = differ.BuildSideBySideRows(lines)
 	m.cursor = 0
 	m.jumpToChange(1)
 	if m.sbsRows[m.cursor].Type == differ.SBSEqual || m.cursor != 2 {

@@ -1,7 +1,6 @@
 package differ
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -313,22 +312,6 @@ func TestSBSLineNumbersPresent(t *testing.T) {
 				t.Errorf("Modified row RightLineNum should be >0, got %d", row.RightLineNum)
 			}
 		}
-	}
-}
-
-// ---- CompareFiles (io.Reader path) ------------------------------------------
-
-func TestCompareFiles(t *testing.T) {
-	d := New()
-	left := strings.NewReader("hello\nworld\n")
-	right := strings.NewReader("hello\nearth\n")
-	diff, err := d.CompareFiles("l", "r", left, right)
-	if err != nil {
-		t.Fatalf("CompareFiles error: %v", err)
-	}
-	_, ins, del := diff.GetStats()
-	if ins == 0 || del == 0 {
-		t.Errorf("expected insertions and deletions, got ins=%d del=%d", ins, del)
 	}
 }
 
