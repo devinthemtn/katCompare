@@ -105,9 +105,25 @@ func TestChangedFilesOddNames(t *testing.T) {
 			t.Errorf("%q missing from %+v", n, files)
 		}
 	}
-	got := FilesAtRef(dir, "HEAD", append(names, "missing one.txt"))
-	if len(got) != len(names) || got["café.txt"] != "a\n" {
-		t.Errorf("FilesAtRef = %v", got)
+	b := NewBatch(dir)
+	defer b.Close()
+	if _, _, ok := b.File("HEAD", "missing one.txt"); ok {
+		t.Error("found a file that isn't there")
+	}
+	again := map[string]func() (string, error){}
+	for _, n := range names { // still in step after a missing file
+		got, read, ok := b.File("HEAD", n)
+		if !ok || got != "a\n" {
+			t.Fatalf("%q = %q, %v", n, got, ok)
+		}
+		again[n] = read
+	}
+	// Reading it again gives the same version once HEAD has moved.
+	gitRun(t, dir, "commit", "-qam", "changed")
+	for n, read := range again {
+		if got, err := read(); err != nil || got != "a\n" {
+			t.Errorf("%q read again = %q, %v", n, got, err)
+		}
 	}
 }
 

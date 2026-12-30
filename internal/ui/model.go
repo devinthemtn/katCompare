@@ -795,15 +795,15 @@ func (m *Model) selectionChanged() tea.Cmd {
 		return nil
 	}
 	size := int64(0)
-	if comp.LeftFile != nil {
-		size += comp.LeftFile.Size
+	fetched := false
+	for _, fi := range []*file.FileInfo{comp.LeftFile, comp.RightFile} {
+		if fi != nil {
+			size += fi.Size
+			fetched = fetched || fi.Fetched()
+		}
 	}
-	if comp.RightFile != nil {
-		size += comp.RightFile.Size
-	}
-	// A version's size isn't known, and reading it starts git, so holding j down
-	// mustn't wait for each one.
-	if _, cached := m.diffCache[m.selectedFile]; cached || (size < previewNoDelayBytes && m.history == nil) {
+	// Reading some versions starts git, so holding j down mustn't wait for each one.
+	if _, cached := m.diffCache[m.selectedFile]; cached || (size < previewNoDelayBytes && !fetched) {
 		m.ensureDiffLoaded()
 		return nil
 	}
@@ -1299,11 +1299,7 @@ func (m *Model) refreshStatuses() {
 // refreshIdentical works out which files have no differences to show, and the
 // list's summary. It compares every file, so it's only for when they're loaded.
 func (m *Model) refreshIdentical() {
-	var same func(string, string) bool
-	if m.diffOpts.Describe() != "" {
-		same = m.diffOpts.Same
-	}
-	m.identical = file.Identical(m.allFiles, same)
+	m.identical = file.Identical(m.allFiles, m.diffOpts.SameFunc())
 	m.differCount = len(m.allFiles) - len(m.identical)
 }
 
@@ -1913,7 +1909,7 @@ func (m *Model) LoadGitComparison(leftRef, rightRef string) error {
 		}())
 	}
 
-	m.showGitFiles(root, leftRef, rightRef, gitload.Load(root, leftRef, rightRef, statuses))
+	m.showGitFiles(root, leftRef, rightRef, gitload.Load(root, leftRef, rightRef, statuses, m.diffOpts.SameFunc()))
 	return nil
 }
 

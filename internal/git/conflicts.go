@@ -2,10 +2,10 @@ package git
 
 import (
 	"bufio"
-	"bytes"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -185,63 +185,99 @@ func Stage(root string, stage int, path string) (string, error) {
 	return FileAtRef(root, fmt.Sprintf(":%d", stage), path)
 }
 
-// FilesAtRef returns the content of each path that exists at ref. It runs git
-// once for all of them, where FileAtRef runs it for each.
-func FilesAtRef(root, ref string, paths []string) map[string]string {
-	found := make(map[string]string, len(paths))
-	var ask []string
-	for _, path := range paths {
-		if strings.Contains(path, "\n") { // would be read as two requests
-			if content, err := FileAtRef(root, ref, path); err == nil {
-				found[path] = content
-			}
-			continue
+// Batch reads objects through one git process, where FileAtRef starts one for
+// each. It holds a single object at a time. It isn't safe for concurrent use.
+type Batch struct {
+	root string
+	cmd  *exec.Cmd
+	in   io.WriteCloser
+	out  *bufio.Reader
+	err  error // why it can't be used any more
+}
+
+// NewBatch starts git in root. Close it when done. If git can't start, every
+// file is reported as missing.
+func NewBatch(root string) *Batch {
+	b := &Batch{root: root, cmd: proc.Command("git", "-C", root, "cat-file", "--batch")}
+	var out io.ReadCloser
+	if b.in, b.err = b.cmd.StdinPipe(); b.err != nil {
+		return b
+	}
+	if out, b.err = b.cmd.StdoutPipe(); b.err != nil {
+		return b
+	}
+	b.out = bufio.NewReader(out)
+	b.err = b.cmd.Start()
+	return b
+}
+
+// Close stops git.
+func (b *Batch) Close() {
+	if b.cmd.Process == nil {
+		return
+	}
+	b.in.Close()
+	b.cmd.Wait() //nolint:errcheck // anything that went wrong has shown up in File
+}
+
+// File returns the content of path at ref, and a function that reads the same
+// content again later, even if ref has moved by then. ok is false if ref has no
+// such file.
+func (b *Batch) File(ref, path string) (content string, again func() (string, error), ok bool) {
+	root := b.root
+	if strings.Contains(path, "\n") { // would be read as two requests
+		again = func() (string, error) { return FileAtRef(root, ref, path) }
+		content, err := again()
+		return content, again, err == nil
+	}
+	if b.err != nil {
+		return "", nil, false
+	}
+	if _, b.err = fmt.Fprintf(b.in, "%s:%s\n", ref, path); b.err != nil {
+		return "", nil, false
+	}
+	content, id, err := readBatchEntry(b.out)
+	b.err = err
+	if err != nil || id == "" {
+		return "", nil, false
+	}
+	return content, func() (string, error) {
+		out, err := proc.Command("git", "-C", root, "cat-file", "blob", id).Output()
+		if err != nil {
+			return "", fmt.Errorf("git can't read %s at %s: %w", path, ref, err)
 		}
-		ask = append(ask, path)
-	}
-	if len(ask) == 0 {
-		return found
-	}
-	var in bytes.Buffer
-	for _, path := range ask {
-		fmt.Fprintf(&in, "%s:%s\n", ref, path)
-	}
-	cmd := proc.Command("git", "-C", root, "cat-file", "--batch")
-	cmd.Stdin = &in
-	out, err := cmd.Output()
-	if err == nil {
-		r := bufio.NewReader(bytes.NewReader(out))
-		for _, path := range ask {
-			content, ok, err := readBatchEntry(r)
-			if err != nil {
-				break
-			}
-			if ok {
-				found[path] = content
-			}
-		}
-	}
-	return found
+		return string(out), nil
+	}, true
 }
 
 // readBatchEntry reads one answer of git cat-file --batch: a header line
-// "<object> <type> <size>" with the content after it, or "<name> missing".
-func readBatchEntry(r *bufio.Reader) (string, bool, error) {
+// "<object> <type> <size>" with the content after it, or "<name> missing". It
+// returns the content and the object's id, which is "" if it isn't a file.
+func readBatchEntry(r *bufio.Reader) (content, id string, err error) {
 	header, err := r.ReadString('\n')
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	fields := strings.Fields(header)
 	if len(fields) < 3 || strings.HasSuffix(strings.TrimSpace(header), " missing") {
-		return "", false, nil
+		return "", "", nil
 	}
 	size, err := strconv.Atoi(fields[len(fields)-1])
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
-	buf := make([]byte, size+1) // the content is followed by a newline
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return "", false, err
+	// A Builder sized in advance holds the content once, where converting a byte
+	// slice holds it twice.
+	var text strings.Builder
+	text.Grow(size)
+	if _, err := io.CopyN(&text, r, int64(size)); err != nil {
+		return "", "", err
 	}
-	return string(buf[:size]), fields[1] == "blob", nil
+	if _, err := r.Discard(1); err != nil { // the newline after the content
+		return "", "", err
+	}
+	if fields[1] != "blob" {
+		return "", "", nil
+	}
+	return text.String(), fields[0], nil
 }

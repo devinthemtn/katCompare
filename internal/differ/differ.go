@@ -155,6 +155,14 @@ func (o Options) key(line string) string {
 	return body + ending
 }
 
+// SameFunc returns Same, or nil if nothing is ignored, when comparing bytes will do.
+func (o Options) SameFunc() func(left, right string) bool {
+	if o.Describe() == "" {
+		return nil
+	}
+	return o.Same
+}
+
 // Same reports whether two contents have no differences under these options.
 func (o Options) Same(left, right string) bool {
 	if left == right {

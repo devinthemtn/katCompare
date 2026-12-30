@@ -8,6 +8,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Changed
 - TUI: large diffs take less memory. Side-by-side rows are built only when that
   view is used, and the limit on recently viewed diffs counts all they hold.
+- Git mode takes far less memory when many files changed. It no longer holds both
+  sides of every one: files in the working tree are read when opened, and text
+  from git is kept up to 16 MB and read again past that.
 - GUI: large diffs put fewer nodes in the page, and the window icon takes less
   memory on Linux.
 - The Linux amd64 TUI release is statically linked, so it no longer depends on

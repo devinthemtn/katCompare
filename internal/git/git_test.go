@@ -155,35 +155,6 @@ func TestChangedFilesNoDuplicates(t *testing.T) {
 	}
 }
 
-// ---- ReadWorkingTreeFile ----------------------------------------------------
-
-func TestReadWorkingTreeFile(t *testing.T) {
-	root, err := FindRoot()
-	if err != nil {
-		t.Skip("not in a git repo:", err)
-	}
-
-	content, err := ReadWorkingTreeFile(root, "go.mod")
-	if err != nil {
-		t.Fatalf("ReadWorkingTreeFile(go.mod) failed: %v", err)
-	}
-	if !strings.Contains(content, "katcompare") {
-		t.Errorf("go.mod should contain module name, got: %q", content[:min(len(content), 200)])
-	}
-}
-
-func TestReadWorkingTreeFileMissing(t *testing.T) {
-	root, err := FindRoot()
-	if err != nil {
-		t.Skip("not in a git repo:", err)
-	}
-
-	_, err = ReadWorkingTreeFile(root, "nonexistent_xyz_abc.txt")
-	if err == nil {
-		t.Error("expected error for missing working tree file")
-	}
-}
-
 // ---- helper -----------------------------------------------------------------
 
 func min(a, b int) int {

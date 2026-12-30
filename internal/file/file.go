@@ -71,6 +71,32 @@ func NewLazy(path, name string, read func() (string, error)) *FileInfo {
 	return &FileInfo{Path: path, Name: name, lazy: read}
 }
 
+// Open returns the file at path, without its text: Text reads that from disk.
+func Open(path string) (*FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s isn't a file", path)
+	}
+	fi := &FileInfo{Path: path, Name: filepath.Base(path), Size: info.Size()}
+	if err := fi.read(); err != nil {
+		return nil, err
+	}
+	return fi, nil
+}
+
+// Release drops the text held in Content. From then on, Text gets it from read.
+func (fi *FileInfo) Release(read func() (string, error)) {
+	fi.binary = fi.holdsBinary()
+	fi.Content, fi.lazy = "", read
+}
+
+// Fetched reports whether Text has to fetch the text from somewhere slower than
+// memory or a file, such as by starting git.
+func (fi *FileInfo) Fetched() bool { return fi.lazy != nil }
+
 // ErrDestinationExists means a copy found a file already at its destination.
 var ErrDestinationExists = errors.New("already exists there, so it wasn't replaced")
 
@@ -301,16 +327,18 @@ func (fi *FileInfo) read() error {
 	return nil
 }
 
-// HasBinarySide reports whether either side held in memory, like a file from
-// git, is binary by the rule a folder comparison uses to leave a file out: a
-// NUL byte near the start, unless the name marks it as text.
+// holdsBinary reports whether the text in Content is binary: it has a NUL byte
+// near the start, and its name doesn't mark it as text.
+func (fi *FileInfo) holdsBinary() bool {
+	head := fi.Content[:min(len(fi.Content), sniffSize)]
+	return !fi.hasTextName() && strings.IndexByte(head, 0) >= 0
+}
+
+// HasBinarySide reports whether either side is binary, by the rule a folder
+// comparison uses to leave a file out.
 func (c *FileComparison) HasBinarySide() bool {
 	for _, fi := range []*FileInfo{c.LeftFile, c.RightFile} {
-		if fi == nil || fi.onDisk || fi.hasTextName() {
-			continue
-		}
-		head := fi.Content[:min(len(fi.Content), sniffSize)]
-		if strings.IndexByte(head, 0) >= 0 {
+		if fi != nil && (fi.binary || fi.holdsBinary()) {
 			return true
 		}
 	}
@@ -427,6 +455,28 @@ type FileComparison struct {
 	LeftFile     *FileInfo // nil if file doesn't exist on left
 	RightFile    *FileInfo // nil if file doesn't exist on right
 	Source       FileSource
+
+	known *knownResult // from FindIdentical, or nil
+}
+
+// knownResult is whether a comparison's sides are the same, as found while
+// loading, and the versions on disk that was true of.
+type knownResult struct {
+	stamp     string
+	identical bool
+}
+
+func (c *FileComparison) stamp() string { return c.LeftFile.Stamp() + "|" + c.RightFile.Stamp() }
+
+// FindIdentical works out whether the two sides are the same, for Identical to
+// use as long as the files on disk stay as they are. Call it while both sides'
+// text is at hand, when fetching it again would be slow. same is as for Identical.
+func (c *FileComparison) FindIdentical(same func(left, right string) bool) {
+	if c.Source != SourceBoth {
+		return
+	}
+	stamp := c.stamp() // first, so that an edit during the comparison is noticed
+	c.known = &knownResult{stamp, isIdentical(c.LeftFile, c.RightFile, same)}
 }
 
 // relativeKey returns the key used to match a file between the left and right
@@ -511,6 +561,10 @@ func Identical(files map[string]*FileComparison, same func(left, right string) b
 			defer wg.Done()
 			for relPath := range jobs {
 				comp := files[relPath]
+				if comp.known != nil && comp.known.stamp == comp.stamp() {
+					results <- result{relPath, comp.known.identical}
+					continue
+				}
 				results <- result{relPath, isIdentical(comp.LeftFile, comp.RightFile, same)}
 			}
 		}()
@@ -541,6 +595,9 @@ func isIdentical(left, right *FileInfo, same func(left, right string) bool) bool
 	if same == nil && left.onDisk && right.onDisk {
 		return left.Size == right.Size && sameBytes(left.Path, right.Path)
 	}
+	if same == nil && left.sizeKnown() && right.sizeKnown() && left.Size != right.Size {
+		return false
+	}
 	l, err := left.Text()
 	if err != nil {
 		return false
@@ -553,6 +610,11 @@ func isIdentical(left, right *FileInfo, same func(left, right string) bool) bool
 		return same(l, r)
 	}
 	return l == r
+}
+
+// sizeKnown reports whether Size is sure to be the size of the text.
+func (fi *FileInfo) sizeKnown() bool {
+	return fi.onDisk || (fi.lazy == nil && fi.Size == int64(len(fi.Content)))
 }
 
 // compareBuffers saves allocating buffers for each file in a large folder.

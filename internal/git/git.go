@@ -3,7 +3,6 @@ package git
 import (
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -137,15 +136,6 @@ func FileAtRef(root, ref, path string) (string, error) {
 		return "", fmt.Errorf("%s not found at %s", path, ref)
 	}
 	return string(out), nil
-}
-
-// ReadWorkingTreeFile reads the file from disk at root/path.
-func ReadWorkingTreeFile(root, path string) (string, error) {
-	data, err := os.ReadFile(root + "/" + path)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
 }
 
 // RefOption is one choice in a ref picker.

@@ -380,7 +380,7 @@ func (a *App) LoadGitComparison(leftRef, rightRef string) (*ComparisonResult, er
 		return nil, fmt.Errorf("no changes found between %s and %s", leftRef, rightLabel)
 	}
 
-	files := gitload.Load(root, leftRef, rightRef, statuses)
+	files := gitload.Load(root, leftRef, rightRef, statuses, a.diffOpts.SameFunc())
 	if len(files.All) == 0 {
 		return nil, fmt.Errorf("no comparable text files changed between %s and %s", leftRef, rightLabel)
 	}
@@ -539,11 +539,7 @@ func (a *App) applyConfig() {
 }
 
 func (a *App) buildComparisonResult() *ComparisonResult {
-	var same func(string, string) bool
-	if a.diffOpts.Describe() != "" {
-		same = a.diffOpts.Same
-	}
-	a.identical = file.Identical(a.allFiles, same)
+	a.identical = file.Identical(a.allFiles, a.diffOpts.SameFunc())
 
 	entries := make([]FileEntry, 0, len(a.allFiles))
 	backups := a.merges.Backups()
